@@ -1,0 +1,131 @@
+// Pruebas del motor sin JUCE. Devuelve 0 si todo pasa.
+
+#include "dsp/BreathEngine.h"
+#include "TestSignals.h"
+
+#include <cstdio>
+#include <string>
+
+static int failures = 0;
+
+static void check (bool ok, const std::string& what)
+{
+    std::printf ("%s  %s\n", ok ? "OK  " : "FALLO", what.c_str());
+    if (! ok) ++failures;
+}
+
+// Ganancia media (dB) aplicada en [t0, t1], comparando salida compensada con la entrada.
+static double gainDb (const std::vector<float>& in, const std::vector<float>& out, int latency,
+                      double fs, double t0, double t1)
+{
+    double ei = 0, eo = 0;
+    for (size_t i = (size_t) (t0 * fs); i < (size_t) (t1 * fs) && i + (size_t) latency < out.size(); ++i)
+    {
+        ei += (double) in[i] * in[i];
+        eo += (double) out[i + (size_t) latency] * out[i + (size_t) latency];
+    }
+    return 10.0 * std::log10 ((eo + 1e-20) / (ei + 1e-20));
+}
+
+static std::vector<float> run (const std::vector<float>& in, double fs, debreath::Settings s, int& latency, int block = 512)
+{
+    debreath::BreathEngine e;
+    e.prepare (fs, 1);
+    e.setSettings (s);
+    latency = e.getLatencySamples();
+
+    std::vector<float> buf = in;
+    buf.resize (in.size() + (size_t) latency + block, 0.0f);
+    for (size_t pos = 0; pos < buf.size(); pos += (size_t) block)
+    {
+        float* p = buf.data() + pos;
+        e.process (&p, 1, (int) std::min<size_t> ((size_t) block, buf.size() - pos));
+    }
+    return buf;
+}
+
+static void testScene (double fs)
+{
+    std::printf ("\n== Escena sintética a %.0f Hz ==\n", fs);
+    const auto sc = testsig::makeScene (fs);
+
+    debreath::Settings s;
+    s.sensitivity = 50.0f;
+    s.reductionDb = 9.0f;
+    int latency = 0;
+    const auto out = run (sc.audio, fs, s, latency);
+    std::printf ("Latencia: %d muestras (%.1f ms)\n", latency, 1000.0 * latency / fs);
+
+    for (size_t i = 0; i < sc.breaths.size(); ++i)
+    {
+        const auto& b = sc.breaths[i];
+        const double mid0 = b.start + 0.25 * (b.end - b.start), mid1 = b.end - 0.25 * (b.end - b.start);
+        const double g = gainDb (sc.audio, out, latency, fs, mid0, mid1);
+        char msg[160];
+        std::snprintf (msg, sizeof msg, "Respiración %zu atenuada en el centro: %.1f dB (esperado -9 ±1,5)", i + 1, g);
+        check (g < -7.5 && g > -10.5, msg);
+    }
+    for (size_t i = 0; i < sc.voice.size(); ++i)
+    {
+        const auto& v = sc.voice[i];
+        const double g = gainDb (sc.audio, out, latency, fs, v.start, v.end);
+        char msg[160];
+        std::snprintf (msg, sizeof msg, "Voz %zu intacta: %.2f dB (esperado > -0,3)", i + 1, g);
+        check (g > -0.3, msg);
+    }
+    for (size_t i = 0; i < sc.sibilants.size(); ++i)
+    {
+        const auto& v = sc.sibilants[i];
+        const double g = gainDb (sc.audio, out, latency, fs, v.start, v.end);
+        char msg[160];
+        std::snprintf (msg, sizeof msg, "Consonante sibilante tras la nota intacta: %.2f dB (esperado > -0,5)", g);
+        check (g > -0.5, msg);
+    }
+
+    // Modo escucha: la voz desaparece y la respiración se oye entera.
+    s.listenBreaths = true;
+    const auto listen = run (sc.audio, fs, s, latency);
+    const auto& v = sc.voice[1];
+    const double gv = gainDb (sc.audio, listen, latency, fs, v.start, v.end);
+    const auto& b = sc.breaths[1];
+    const double gb = gainDb (sc.audio, listen, latency, fs, b.start + 0.1, b.end - 0.1);
+    char msg[160];
+    std::snprintf (msg, sizeof msg, "Escucha: voz silenciada %.1f dB (esperado < -40)", gv);
+    check (gv < -40.0, msg);
+    std::snprintf (msg, sizeof msg, "Escucha: respiración presente %.2f dB (esperado > -1)", gb);
+    check (gb > -1.0, msg);
+
+    // Reducción 0 dB: la salida es la entrada retrasada, muestra a muestra.
+    s.listenBreaths = false;
+    s.reductionDb = 0.0f;
+    const auto bypass = run (sc.audio, fs, s, latency);
+    double maxErr = 0;
+    for (size_t i = 0; i < sc.audio.size(); ++i)
+        maxErr = std::max (maxErr, (double) std::abs (bypass[i + (size_t) latency] - sc.audio[i]));
+    check (maxErr < 1e-6, "Con reducción 0 dB la salida es idéntica a la entrada retrasada");
+}
+
+static void testBlockSizeIndependence()
+{
+    std::printf ("\n== Independencia del tamaño de bloque ==\n");
+    const double fs = 48000;
+    const auto sc = testsig::makeScene (fs, 99);
+    debreath::Settings s;
+    int l1 = 0, l2 = 0;
+    const auto a = run (sc.audio, fs, s, l1, 64);
+    const auto b = run (sc.audio, fs, s, l2, 1013);
+    double maxErr = 0;
+    for (size_t i = 0; i < sc.audio.size(); ++i)
+        maxErr = std::max (maxErr, (double) std::abs (a[i] - b[i]));
+    check (l1 == l2 && maxErr < 1e-7, "Mismo resultado con bloques de 64 y 1013 muestras");
+}
+
+int main()
+{
+    testScene (44100.0);
+    testScene (48000.0);
+    testScene (96000.0);
+    testBlockSizeIndependence();
+    std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);
+    return failures == 0 ? 0 : 1;
+}
