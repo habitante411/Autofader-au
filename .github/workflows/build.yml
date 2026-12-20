@@ -1,0 +1,39 @@
+name: Build AU (macOS)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (universal arm64 + x86_64)
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build AU, Standalone and tests
+        run: cmake --build build --config Release --parallel
+
+      - name: Engine tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Validate with auval
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R build/AutoFader_artefacts/Release/AU/AutoFader.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -a | grep -i autofader || true
+          auval -strict -v aufx Afdr Mnul
+
+      - name: Package
+        run: |
+          cd build/AutoFader_artefacts/Release/AU
+          ditto -c -k --keepParent AutoFader.component AutoFader-component.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoFader-AU
+          path: build/AutoFader_artefacts/Release/AU/AutoFader-component.zip
