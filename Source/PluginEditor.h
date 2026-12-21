@@ -29,13 +29,14 @@ private:
     void setupKnob (Knob&, const juce::String& paramId, const juce::String& name);
 
     AutoFaderProcessor& processor;
-    Knob target, rangeUp, rangeDown;
+    Knob target, rangeUp, rangeDown, vocal;
     juce::ComboBox speed;
     juce::Label speedLabel;
     std::unique_ptr<ComboAttachment> speedAttachment;
 
-    juce::Rectangle<int> meterArea;
-    float shownFaderDb = 0.0f, shownInputDb = -100.0f;
+    juce::Rectangle<int> meterArea, voiceArea;
+    float shownFaderDb = 0.0f, shownInputDb = -100.0f, shownGateDb = -100.0f;
+    bool shownVoiced = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AutoFaderEditor)
 };

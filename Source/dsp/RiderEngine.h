@@ -3,6 +3,11 @@
 // Motor del auto-fader, independiente de JUCE para poder probarlo en cualquier
 // plataforma. No comprime: calcula una única ganancia lenta (el "fader") y la
 // aplica por igual a todos los canales, sin tocar la forma de onda.
+//
+// La detección trabaja sobre una copia filtrada de la señal (banda de voz,
+// ~120 Hz a ~8 kHz) para que el retumbe, los golpes de pie de micro o el
+// sangrado grave de otros instrumentos no se confundan con la voz. El audio
+// que sale no pasa por esos filtros.
 
 #include <algorithm>
 #include <cmath>
@@ -14,27 +19,69 @@ enum class Speed { Fast, Slow };
 
 struct RiderSettings
 {
-    float targetDb     = -18.0f; // nivel RMS al que se empuja la voz
-    float rangeUpDb    = 6.0f;   // cuánto puede subir el fader como máximo
-    float rangeDownDb  = 6.0f;   // cuánto puede bajar el fader como máximo
-    float silenceDb    = -50.0f; // por debajo de esto el fader se congela (Fase 2: Vocal Sensitivity)
-    Speed speed        = Speed::Slow;
+    float targetDb       = -18.0f; // nivel RMS (banda de voz) al que se empuja la voz
+    float rangeUpDb      = 6.0f;   // cuánto puede subir el fader como máximo
+    float rangeDownDb    = 6.0f;   // cuánto puede bajar el fader como máximo
+    float vocalThreshDb  = -50.0f; // Vocal Sensitivity: por debajo no se considera voz
+    Speed speed          = Speed::Slow;
+};
+
+// Biquad RBJ (forma directa transpuesta II), suficiente para el detector.
+class Biquad
+{
+public:
+    void setHighPass (double fs, double f, double q = 0.7071) { design (fs, f, q, true); }
+    void setLowPass  (double fs, double f, double q = 0.7071) { design (fs, f, q, false); }
+    void reset() { z1 = z2 = 0.0; }
+
+    double process (double x) noexcept
+    {
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
+
+private:
+    void design (double fs, double f, double q, bool highPass)
+    {
+        const double w = 2.0 * 3.14159265358979323846 * std::min (f, 0.45 * fs) / fs;
+        const double cw = std::cos (w), alpha = std::sin (w) / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        if (highPass) { b0 = (1.0 + cw) / 2.0; b1 = -(1.0 + cw); b2 = b0; }
+        else          { b0 = (1.0 - cw) / 2.0; b1 =  (1.0 - cw); b2 = b0; }
+        b0 /= a0; b1 /= a0; b2 /= a0;
+        a1 = -2.0 * cw / a0;
+        a2 = (1.0 - alpha) / a0;
+    }
+
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
 };
 
 class RiderEngine
 {
 public:
+    static constexpr int maxChannels = 8;
+
     void prepare (double sampleRate)
     {
         fs = sampleRate > 0.0 ? sampleRate : 44100.0;
+        for (int ch = 0; ch < maxChannels; ++ch)
+        {
+            hp1[ch].setHighPass (fs, 120.0); hp2[ch].setHighPass (fs, 120.0);
+            lp[ch].setLowPass (fs, 8000.0);
+        }
         reset();
     }
 
     void reset()
     {
-        meanSquare = 0.0;
+        for (int ch = 0; ch < maxChannels; ++ch) { hp1[ch].reset(); hp2[ch].reset(); lp[ch].reset(); }
+        meanSquare = -1.0; // sin medir todavía
         gateSquare = 0.0;
         gainDb = 0.0;
+        voiced = false;
+        holdLeft = 0;
     }
 
     void setSettings (const RiderSettings& s) { settings = s; }
@@ -42,30 +89,44 @@ public:
     // Procesa en bloque. channels: punteros a cada canal (entrada = salida).
     void process (float* const* channels, int numChannels, int numSamples)
     {
+        numChannels = std::min (numChannels, maxChannels);
         const auto tc = timeConstants (settings.speed);
         const double detCoef  = coef (tc.detectorMs);
         const double gateCoef = coef (gateMs);
         const double faderUp  = coef (tc.faderUpMs);
         const double faderDn  = coef (tc.faderDownMs);
-        const double silenceMs = dbToPower (settings.silenceDb);
+        const double openLvl  = dbToPower (settings.vocalThreshDb);
+        const double closeLvl = dbToPower (settings.vocalThreshDb - hysteresisDb);
+        const int holdSamples = static_cast<int> (holdMs * 0.001 * fs);
 
         for (int i = 0; i < numSamples; ++i)
         {
-            // Detector RMS enlazado: la energía media entre canales.
+            // Energía media entre canales de la señal filtrada en banda de voz.
             double e = 0.0;
             for (int ch = 0; ch < numChannels; ++ch)
-                e += static_cast<double> (channels[ch][i]) * channels[ch][i];
+            {
+                const double x = lp[ch].process (hp2[ch].process (hp1[ch].process (channels[ch][i])));
+                e += x * x;
+            }
             e /= std::max (1, numChannels);
 
-            meanSquare += (1.0 - detCoef) * (e - meanSquare);
+            // Puerta de voz rápida con histéresis y hold: abre al superar el
+            // umbral, cierra solo si cae 6 dB por debajo durante más que el hold
+            // (los huecos entre sílabas no congelan el fader).
             gateSquare += (1.0 - gateCoef) * (e - gateSquare);
+            if (gateSquare > openLvl)        { voiced = true; holdLeft = holdSamples; }
+            else if (gateSquare < closeLvl)  { if (holdLeft > 0) --holdLeft; else voiced = false; }
+            else if (voiced)                 { holdLeft = holdSamples; }
 
-            // Fader objetivo. En silencio se mantiene donde está (no sube el ruido).
-            // La puerta usa un detector rápido para que el final de una frase
-            // congele el fader antes de que el detector lento "vea" el silencio.
-            if (gateSquare > silenceMs && meanSquare > silenceMs)
+            // El detector lento solo integra mientras suena voz (no durante el
+            // hold ni en silencios): conserva el último nivel cantado, así al
+            // volver la voz el fader no da un salto por haber "medido" el silencio.
+            if (voiced && gateSquare > closeLvl)
             {
-                const double levelDb = 10.0 * std::log10 (meanSquare);
+                if (meanSquare < 0.0) meanSquare = gateSquare; // primera frase: arranque inmediato
+                meanSquare += (1.0 - detCoef) * (e - meanSquare);
+
+                const double levelDb = 10.0 * std::log10 (meanSquare + 1e-20);
                 const double wanted = std::clamp (static_cast<double> (settings.targetDb) - levelDb,
                                                   -static_cast<double> (settings.rangeDownDb),
                                                    static_cast<double> (settings.rangeUpDb));
@@ -80,8 +141,12 @@ public:
     }
 
     // Posición actual del fader virtual, en dB (para medidores y automatización).
-    float getGainDb() const noexcept { return static_cast<float> (gainDb); }
-    float getLevelDb() const noexcept { return static_cast<float> (10.0 * std::log10 (meanSquare + 1e-12)); }
+    float getGainDb() const noexcept  { return static_cast<float> (gainDb); }
+    // Nivel de voz medido (banda de voz, último valor cantado).
+    float getLevelDb() const noexcept { return static_cast<float> (10.0 * std::log10 (std::max (meanSquare, 0.0) + 1e-12)); }
+    // Nivel instantáneo de la puerta, para mostrarlo junto al umbral.
+    float getGateDb() const noexcept  { return static_cast<float> (10.0 * std::log10 (gateSquare + 1e-12)); }
+    bool isVoiced() const noexcept    { return voiced; }
 
 private:
     struct TimeConstants { double detectorMs, faderUpMs, faderDownMs; };
@@ -98,13 +163,19 @@ private:
     double coef (double ms) const { return std::exp (-1.0 / (0.001 * ms * fs)); }
     static double dbToPower (float db) { return std::pow (10.0, db / 10.0); }
 
+    static constexpr double gateMs = 5.0;
+    static constexpr double holdMs = 150.0;
+    static constexpr float  hysteresisDb = 6.0f;
+
     RiderSettings settings;
     double fs = 44100.0;
-    static constexpr double gateMs = 10.0;
+    Biquad hp1[maxChannels], hp2[maxChannels], lp[maxChannels];
 
-    double meanSquare = 0.0;
+    double meanSquare = -1.0;
     double gateSquare = 0.0;
     double gainDb = 0.0;
+    bool voiced = false;
+    int holdLeft = 0;
 };
 
 } // namespace autofader

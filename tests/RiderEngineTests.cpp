@@ -23,13 +23,15 @@ static double rmsDb (const std::vector<float>& x, size_t from)
 }
 
 // Seno con RMS dado en dBFS.
-static std::vector<float> sine (double rms, double seconds, double fs = 48000.0)
+static std::vector<float> sine (double rms, double seconds, double freq = 1000.0, double fs = 48000.0)
 {
     const double amp = std::pow (10.0, rms / 20.0) * std::sqrt (2.0);
     std::vector<float> v (size_t (seconds * fs));
-    for (size_t i = 0; i < v.size(); ++i) v[i] = float (amp * std::sin (2.0 * M_PI * 220.0 * double (i) / fs));
+    for (size_t i = 0; i < v.size(); ++i) v[i] = float (amp * std::sin (2.0 * M_PI * freq * double (i) / fs));
     return v;
 }
+
+static void append (std::vector<float>& a, const std::vector<float>& b) { a.insert (a.end(), b.begin(), b.end()); }
 
 static void run (RiderEngine& e, std::vector<float>& x, int block = 256)
 {
@@ -98,6 +100,39 @@ int main()
         const double fast = timeTo (Speed::Fast), slow = timeTo (Speed::Slow);
         check (fast < slow && fast < 1.0, "Fast llega a +3 dB antes que Slow (s)", fast);
         s.speed = Speed::Slow;
+    }
+
+    {   // Retumbe grave (40 Hz) fuerte no se toma por voz: el fader no se mueve.
+        RiderEngine e; e.prepare (48000); s.vocalThreshDb = -45.0f; e.setSettings (s);
+        auto x = sine (-30.0, 3.0, 40.0); run (e, x);
+        check (std::abs (e.getGainDb()) < 0.01f && ! e.isVoiced(), "retumbe 40 Hz a -30 dB (umbral -45) -> fader quieto", e.getGainDb());
+        s.vocalThreshDb = -50.0f;
+    }
+    {   // Respiraciones/sangrado por debajo del umbral no mueven el fader.
+        RiderEngine e; e.prepare (48000); s.vocalThreshDb = -40.0f; e.setSettings (s);
+        auto x = sine (-48.0, 3.0, 1000.0); run (e, x);
+        check (std::abs (e.getGainDb()) < 0.01f, "ruido a -48 dB (umbral -40) -> fader quieto", e.getGainDb());
+        s.vocalThreshDb = -50.0f;
+    }
+    {   // Huecos cortos entre sílabas (80 ms) no cierran la puerta.
+        RiderEngine e; e.prepare (48000); e.setSettings (s);
+        std::vector<float> x;
+        for (int k = 0; k < 10; ++k) { append (x, sine (-22.0, 0.25)); append (x, sine (-90.0, 0.08)); }
+        bool everClosed = false, opened = false;
+        for (size_t i = 0; i < x.size(); i += 48)
+        {
+            float* ch[1] = { x.data() + i }; e.process (ch, 1, 48);
+            if (e.isVoiced()) opened = true; else if (opened) everClosed = true;
+        }
+        check (opened && ! everClosed, "huecos de 80 ms entre silabas -> la voz sigue detectada", everClosed ? 1.0 : 0.0);
+    }
+    {   // Al volver a cantar tras un silencio, el fader no salta.
+        RiderEngine e; e.prepare (48000); e.setSettings (s);
+        auto x = sine (-22.0, 5.0); run (e, x);
+        const float before = e.getGainDb();
+        auto gap = sine (-90.0, 2.0); run (e, gap);
+        auto again = sine (-22.0, 0.3); run (e, again);
+        check (std::abs (e.getGainDb() - before) < 0.3f, "voz -> 2 s silencio -> voz: el fader no salta (dB)", e.getGainDb() - before);
     }
 
     std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);

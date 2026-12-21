@@ -6,6 +6,7 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
     setupKnob (target,    ParamIDs::target,    "Target");
     setupKnob (rangeUp,   ParamIDs::rangeUp,   "Range +");
     setupKnob (rangeDown, ParamIDs::rangeDown, "Range -");
+    setupKnob (vocal,     ParamIDs::vocal,     "Vocal");
 
     speed.addItemList ({ "Fast", "Slow" }, 1);
     addAndMakeVisible (speed);
@@ -14,7 +15,7 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
     speedLabel.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (speedLabel);
 
-    setSize (560, 260);
+    setSize (680, 280);
     startTimerHz (30);
 }
 
@@ -34,7 +35,11 @@ void AutoFaderEditor::timerCallback()
 {
     shownFaderDb = processor.getFaderDb();
     shownInputDb = processor.getInputDb();
-    repaint (meterArea);
+    shownGateDb  = processor.getGateDb();
+    shownVoiced  = processor.isVoiced();
+    // Se repinta todo el fondo (medidor, textos y piloto de voz); antes los
+    // textos bajo el medidor quedaban fuera de la zona repintada.
+    repaint();
 }
 
 void AutoFaderEditor::paint (juce::Graphics& g)
@@ -67,8 +72,19 @@ void AutoFaderEditor::paint (juce::Graphics& g)
     g.drawText (juce::String (shownFaderDb, 1) + " dB",
                 meterArea.withY (meterArea.getBottom() + 4).withHeight (18), juce::Justification::centred);
     g.setColour (juce::Colours::lightgrey);
-    g.drawText ("In " + juce::String (juce::jmax (-99.0f, shownInputDb), 1),
+    g.drawText ("Voz " + juce::String (juce::jmax (-99.0f, shownInputDb), 1),
                 meterArea.withY (meterArea.getBottom() + 22).withHeight (16), juce::Justification::centred);
+
+    // Piloto de voz: verde cuando el plugin considera que hay canto/habla,
+    // gris en silencio, ruido o respiraciones (el fader se congela).
+    auto v = voiceArea.toFloat();
+    const auto led = v.removeFromLeft (14.0f).withSizeKeepingCentre (10.0f, 10.0f);
+    g.setColour (shownVoiced ? juce::Colour (0xff4caf50) : juce::Colour (0xff4a4d55));
+    g.fillEllipse (led);
+    g.setColour (juce::Colours::lightgrey);
+    g.setFont (13.0f);
+    g.drawText (shownVoiced ? "Voz detectada" : "Sin voz (fader congelado)", v.withTrimmedLeft (6.0f),
+                juce::Justification::centredLeft);
 }
 
 void AutoFaderEditor::resized()
@@ -77,9 +93,11 @@ void AutoFaderEditor::resized()
 
     meterArea = area.removeFromRight (70).withTrimmedBottom (44);
     area.removeFromRight (16);
+    voiceArea = area.removeFromBottom (22);
+    area.removeFromBottom (6);
 
-    const int w = area.getWidth() / 4;
-    for (auto* k : { &target, &rangeUp, &rangeDown })
+    const int w = area.getWidth() / 5;
+    for (auto* k : { &target, &rangeUp, &rangeDown, &vocal })
     {
         auto col = area.removeFromLeft (w);
         k->label.setBounds (col.removeFromTop (20));

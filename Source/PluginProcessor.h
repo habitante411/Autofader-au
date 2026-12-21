@@ -10,6 +10,7 @@ namespace ParamIDs
     inline constexpr auto rangeUp   = "rangeUp";
     inline constexpr auto rangeDown = "rangeDown";
     inline constexpr auto speed     = "speed";
+    inline constexpr auto vocal     = "vocal";
 }
 
 class AutoFaderProcessor : public juce::AudioProcessor
@@ -44,6 +45,8 @@ public:
     // Lecturas para la interfaz (se escriben desde el hilo de audio).
     float getFaderDb() const noexcept { return faderDb.load(); }
     float getInputDb() const noexcept { return inputDb.load(); }
+    float getGateDb() const noexcept  { return gateDb.load(); }
+    bool  isVoiced() const noexcept   { return voiced.load(); }
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -55,9 +58,12 @@ private:
     std::atomic<float>* rangeUp   = nullptr;
     std::atomic<float>* rangeDown = nullptr;
     std::atomic<float>* speed     = nullptr;
+    std::atomic<float>* vocal     = nullptr;
 
     std::atomic<float> faderDb { 0.0f };
     std::atomic<float> inputDb { -100.0f };
+    std::atomic<float> gateDb { -100.0f };
+    std::atomic<bool>  voiced { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AutoFaderProcessor)
 };

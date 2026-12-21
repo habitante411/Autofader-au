@@ -3,9 +3,9 @@
 Auto-fader (control automático de ganancia transparente) en formato Audio Unit para Logic Pro, hecho con JUCE.
 No comprime: mueve un único "fader" lento, como un ingeniero de mezcla, para mantener la voz en el nivel objetivo.
 
-## Estado: Fase 1
+## Estado: Fase 2
 - Target, Range + / Range −, Speed (Fast/Slow).
-- Congelación del fader en silencio (umbral fijo de −50 dB; Vocal Sensitivity llega en la Fase 2).
+- Vocal Sensitivity: detector en banda de voz (120 Hz–8 kHz), umbral con histéresis de 6 dB y hold de 150 ms. En silencios, ruido y respiraciones el fader se congela y conserva el último nivel cantado.
 - Pendiente: sidechain y Music Sensitivity, Write/Read de automatización, modos Live/Studio.
 
 ## Instalar en tu Mac
