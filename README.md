@@ -9,7 +9,7 @@ No comprime: mueve un único "fader" lento, como un ingeniero de mezcla, para ma
 - Pendiente: sidechain y Music Sensitivity, Write/Read de automatización, modos Live/Studio.
 
 ## Instalar en tu Mac
-1. Abre la pestaña **Actions** del repositorio, entra en la última compilación correcta y descarga `AutoFader-AU`.
+1. Descarga `AutoFader-component.zip` desde la release **latest** (pestaña Releases del repositorio).
 2. Descomprime y copia `AutoFader.component` en `~/Library/Audio/Plug-Ins/Components/`.
 3. Como no está firmado, quita la cuarentena: `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/AutoFader.component`
 4. Abre Logic Pro (o pulsa *Restablecer y volver a analizar* en el Gestor de plug-ins). Aparece en Audio Units > Manuel > AutoFader.
