@@ -31,6 +31,22 @@ static std::vector<float> sine (double rms, double seconds, double freq = 1000.0
     return v;
 }
 
+// Señal "tipo voz": sílabas de 250 ms con huecos de 60 ms (solo ruido) sobre un
+// ruido de fondo estable (tono de 3 kHz) a noiseDb. RMS de las sílabas = rms.
+static std::vector<float> voice (double rms, double seconds, double noiseDb = -90.0, double fs = 48000.0)
+{
+    const double amp = std::pow (10.0, rms / 20.0) * std::sqrt (2.0);
+    const double namp = std::pow (10.0, noiseDb / 20.0) * std::sqrt (2.0);
+    std::vector<float> v (size_t (seconds * fs));
+    for (size_t i = 0; i < v.size(); ++i)
+    {
+        const double t = double (i) / fs;
+        const bool on = std::fmod (t, 0.31) < 0.25;
+        v[i] = float ((on ? amp * std::sin (2.0 * M_PI * 1000.0 * t) : 0.0) + namp * std::sin (2.0 * M_PI * 3000.0 * t));
+    }
+    return v;
+}
+
 static void append (std::vector<float>& a, const std::vector<float>& b) { a.insert (a.end(), b.begin(), b.end()); }
 
 static void run (RiderEngine& e, std::vector<float>& x, int block = 256)
@@ -48,24 +64,25 @@ int main()
 
     {   // Una voz 4 dB por debajo del objetivo sube hasta el objetivo.
         RiderEngine e; e.prepare (48000); e.setSettings (s);
-        auto x = sine (-22.0, 6.0); run (e, x);
+        auto x = voice (-22.0, 6.0); run (e, x);
         check (std::abs (e.getGainDb() - 4.0f) < 0.3f, "voz -22 dB -> fader ~ +4 dB", e.getGainDb());
-        check (std::abs (rmsDb (x, x.size() / 2) + 18.0) < 0.3, "salida ~ -18 dB RMS", rmsDb (x, x.size() / 2));
+        auto y = sine (-22.0, 0.5); { float* ch[1] = { y.data() }; RiderEngine copy = e; copy.process (ch, 1, int (y.size())); }
+        check (std::abs (rmsDb (y, 0) + 18.0) < 0.3, "salida ~ -18 dB RMS", rmsDb (y, 0));
     }
     {   // Una voz muy baja no pasa del límite del Range.
         RiderEngine e; e.prepare (48000); e.setSettings (s);
-        auto x = sine (-35.0, 6.0); run (e, x);
+        auto x = voice (-35.0, 6.0); run (e, x);
         check (std::abs (e.getGainDb() - 6.0f) < 0.05f, "voz -35 dB -> fader limitado a +6 dB", e.getGainDb());
     }
     {   // Una voz fuerte baja, limitada por rangeDown.
         RiderEngine e; e.prepare (48000); s.rangeDownDb = 3.0f; e.setSettings (s);
-        auto x = sine (-10.0, 6.0); run (e, x);
+        auto x = voice (-10.0, 6.0); run (e, x);
         check (std::abs (e.getGainDb() + 3.0f) < 0.05f, "voz -10 dB, rango -3 -> fader -3 dB", e.getGainDb());
         s.rangeDownDb = 6.0f;
     }
     {   // En silencio el fader se congela, no sube el ruido.
         RiderEngine e; e.prepare (48000); e.setSettings (s);
-        auto x = sine (-21.0, 4.0); run (e, x);
+        auto x = voice (-21.0, 4.0); run (e, x);
         const float before = e.getGainDb();
         auto noise = sine (-70.0, 4.0); run (e, noise);
         check (std::abs (e.getGainDb() - before) < 0.1f, "silencio -> el fader no se mueve", e.getGainDb() - before);
@@ -89,7 +106,7 @@ int main()
         auto timeTo = [&] (Speed sp)
         {
             RiderEngine e; e.prepare (48000); s.speed = sp; e.setSettings (s);
-            auto x = sine (-22.0, 5.0);
+            auto x = voice (-22.0, 5.0);
             for (size_t i = 0; i < x.size(); i += 48)
             {
                 float* ch[1] = { x.data() + i }; e.process (ch, 1, 48);
@@ -128,11 +145,29 @@ int main()
     }
     {   // Al volver a cantar tras un silencio, el fader no salta.
         RiderEngine e; e.prepare (48000); e.setSettings (s);
-        auto x = sine (-22.0, 5.0); run (e, x);
+        auto x = voice (-22.0, 5.0); run (e, x);
         const float before = e.getGainDb();
         auto gap = sine (-90.0, 2.0); run (e, gap);
-        auto again = sine (-22.0, 0.3); run (e, again);
+        auto again = voice (-22.0, 0.3); run (e, again);
         check (std::abs (e.getGainDb() - before) < 0.3f, "voz -> 2 s silencio -> voz: el fader no salta (dB)", e.getGainDb() - before);
+    }
+
+    {   // Silencio con ruido residual por ENCIMA del umbral Vocal: el fader no sube.
+        RiderEngine e; e.prepare (48000); s.vocalThreshDb = -50.0f; e.setSettings (s);
+        auto x = voice (-24.0, 6.0, -40.0); run (e, x);
+        const float before = e.getGainDb();
+        auto rest = sine (-40.0, 5.0, 3000.0);
+        // continuar la fase del tono de ruido no importa para el detector
+        run (e, rest);
+        check (e.getGainDb() - before < 0.3f, "silencio con ruido a -40 dB (umbral -50): no sube", e.getGainDb() - before);
+        check (! e.isVoiced(), "  ...y la voz se da por terminada", e.isVoiced() ? 1.0 : 0.0);
+        s.vocalThreshDb = -45.0f;
+    }
+    {   // Read: el fader sigue la automatización, no el análisis.
+        RiderEngine e; e.prepare (48000); s.readMode = true; s.externalGainDb = -4.5f; e.setSettings (s);
+        auto x = voice (-35.0, 1.0); run (e, x);
+        check (std::abs (e.getGainDb() + 4.5f) < 0.01f, "Read: fader = automatizacion (-4.5 dB)", e.getGainDb());
+        s.readMode = false;
     }
 
     std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);

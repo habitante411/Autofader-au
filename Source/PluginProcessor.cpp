@@ -12,6 +12,18 @@ AutoFaderProcessor::AutoFaderProcessor()
     rangeDown = state.getRawParameterValue (ParamIDs::rangeDown);
     speed     = state.getRawParameterValue (ParamIDs::speed);
     vocal     = state.getRawParameterValue (ParamIDs::vocal);
+    autoMode  = state.getRawParameterValue (ParamIDs::autoMode);
+    riderGain = state.getRawParameterValue (ParamIDs::riderGain);
+    riderParam = state.getParameter (ParamIDs::riderGain);
+
+    startTimerHz (50);
+}
+
+AutoFaderProcessor::~AutoFaderProcessor()
+{
+    stopTimer();
+    if (gestureOpen && riderParam != nullptr)
+        riderParam->endChangeGesture();
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout AutoFaderProcessor::createLayout()
@@ -29,10 +41,63 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoFaderProcessor::createLa
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::speed, 1 }, "Speed",
                                                         StringArray { "Fast", "Slow" }, 1));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::vocal, 1 }, "Vocal Sensitivity",
-                                                       NormalisableRange<float> (-80.0f, -20.0f, 0.1f), -50.0f, dB));
+                                                       NormalisableRange<float> (-80.0f, -20.0f, 0.1f), -45.0f, dB));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::autoMode, 1 }, "Automation",
+                                                        StringArray { "Off", "Read", "Write" }, 0,
+                                                        AudioParameterChoiceAttributes().withAutomatable (false)));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::riderGain, 1 }, "Rider Gain",
+                                                       NormalisableRange<float> (-12.0f, 12.0f, 0.01f), 0.0f, dB));
     return layout;
 }
 
+//==============================================================================
+const std::vector<FactoryPreset>& AutoFaderProcessor::factoryPresets()
+{
+    // Puntos de partida habituales para un rider de voz. Ajusta Target al
+    // nivel de tu mezcla: es lo primero que cambia de una canción a otra.
+    static const std::vector<FactoryPreset> presets {
+        { "Voz principal (equilibrado)",   -18.0f, 6.0f, 6.0f, 1, -45.0f },
+        { "Voz pop (control fino)",        -16.0f, 4.0f, 4.0f, 0, -42.0f },
+        { "Balada / voz íntima",           -20.0f, 6.0f, 3.0f, 1, -48.0f },
+        { "Rap / voz rápida",              -16.0f, 6.0f, 6.0f, 0, -40.0f },
+        { "Rock / voz con mucho rango",    -16.0f, 4.0f, 8.0f, 0, -40.0f },
+        { "Coros y dobles",                -22.0f, 3.0f, 3.0f, 1, -45.0f },
+        { "Podcast / locución",            -20.0f, 9.0f, 6.0f, 1, -45.0f },
+        { "Directo con sangrado",          -18.0f, 4.0f, 6.0f, 0, -35.0f },
+        { "Instrumento solista",           -18.0f, 6.0f, 6.0f, 1, -50.0f },
+    };
+    return presets;
+}
+
+int AutoFaderProcessor::getNumPrograms() { return (int) factoryPresets().size(); }
+
+const juce::String AutoFaderProcessor::getProgramName (int index)
+{
+    if (juce::isPositiveAndBelow (index, getNumPrograms()))
+        return juce::String (juce::CharPointer_UTF8 (factoryPresets()[(size_t) index].name));
+    return {};
+}
+
+void AutoFaderProcessor::setCurrentProgram (int index)
+{
+    if (! juce::isPositiveAndBelow (index, getNumPrograms()))
+        return;
+
+    currentProgram = index;
+    const auto& p = factoryPresets()[(size_t) index];
+    const auto set = [this] (const char* id, float value)
+    {
+        if (auto* param = state.getParameter (id))
+            param->setValueNotifyingHost (param->convertTo0to1 (value));
+    };
+    set (ParamIDs::target, p.target);
+    set (ParamIDs::rangeUp, p.rangeUp);
+    set (ParamIDs::rangeDown, p.rangeDown);
+    set (ParamIDs::speed, (float) p.speed);
+    set (ParamIDs::vocal, p.vocal);
+}
+
+//==============================================================================
 bool AutoFaderProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto& out = layouts.getMainOutputChannelSet();
@@ -53,12 +118,21 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     for (int ch = getTotalNumInputChannels(); ch < getTotalNumOutputChannels(); ++ch)
         buffer.clear (ch, 0, buffer.getNumSamples());
 
+    bool isPlaying = false;
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+            isPlaying = pos->getIsPlaying();
+    playing.store (isPlaying);
+
     autofader::RiderSettings s;
-    s.targetDb    = target->load();
-    s.rangeUpDb   = rangeUp->load();
-    s.rangeDownDb = rangeDown->load();
-    s.speed       = speed->load() < 0.5f ? autofader::Speed::Fast : autofader::Speed::Slow;
+    s.targetDb      = target->load();
+    s.rangeUpDb     = rangeUp->load();
+    s.rangeDownDb   = rangeDown->load();
+    s.speed         = speed->load() < 0.5f ? autofader::Speed::Fast : autofader::Speed::Slow;
     s.vocalThreshDb = vocal->load();
+    // Read: el fader sigue la curva de "Rider Gain" escrita en Logic.
+    s.readMode       = getAutoMode() == AutoMode::Read;
+    s.externalGainDb = riderGain->load();
     engine.setSettings (s);
 
     engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), buffer.getNumSamples());
@@ -67,6 +141,30 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     inputDb.store (engine.getLevelDb());
     gateDb.store (engine.getGateDb());
     voiced.store (engine.isVoiced());
+}
+
+void AutoFaderProcessor::timerCallback()
+{
+    // Write: mientras Logic reproduce, el plugin "toca" su parámetro Rider Gain
+    // como si fuera un fader físico. Con la pista en Latch o Touch, Logic graba
+    // esos movimientos en la automatización de "AutoFader > Rider Gain".
+    if (riderParam == nullptr)
+        return;
+
+    const bool shouldWrite = getAutoMode() == AutoMode::Write && playing.load();
+    if (shouldWrite)
+    {
+        if (! gestureOpen) { riderParam->beginChangeGesture(); gestureOpen = true; }
+        const float v = riderParam->convertTo0to1 (faderDb.load());
+        if (std::abs (v - riderParam->getValue()) > 1.0e-4f)
+            riderParam->setValueNotifyingHost (v);
+    }
+    else if (gestureOpen)
+    {
+        riderParam->endChangeGesture();
+        gestureOpen = false;
+    }
+    writing.store (gestureOpen);
 }
 
 juce::AudioProcessorEditor* AutoFaderProcessor::createEditor()

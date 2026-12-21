@@ -3,10 +3,18 @@
 Auto-fader (control automático de ganancia transparente) en formato Audio Unit para Logic Pro, hecho con JUCE.
 No comprime: mueve un único "fader" lento, como un ingeniero de mezcla, para mantener la voz en el nivel objetivo.
 
-## Estado: Fase 2 + interfaz definitiva
-- Target, Range + / Range −, Speed (Fast/Slow).
-- Vocal Sensitivity: detector en banda de voz (120 Hz–8 kHz), umbral con histéresis de 6 dB y hold de 150 ms. En silencios, ruido y respiraciones el fader se congela y conserva el último nivel cantado.
-- Pendiente: sidechain y Music Sensitivity, Write/Read de automatización, modos Live/Studio.
+## Estado: v0.3
+- Target, Range + / Range −, Speed (Fast/Slow), Vocal Sensitivity.
+- Silencios: el plugin mide el ruido de fondo (mínimo de los últimos ~4 s) y solo considera voz lo que lo supera en 6 dB y el umbral Vocal. En silencios y ruido residual el fader se congela.
+- Write/Read de automatización (parámetro **Rider Gain**).
+- 9 presets de fábrica (menú de Logic y selector del plugin).
+- Pendiente: sidechain y Music Sensitivity, modos Live/Studio.
+
+## Escribir la automatización en Logic (Write/Read)
+1. En la pista de voz, pon el modo de automatización en **Latch** (o Touch) y muestra la curva de *AutoFader > Rider Gain*.
+2. En el plugin elige **Write** y reproduce la canción: Logic graba los movimientos del fader.
+3. Al terminar, pon la pista en **Read** y el plugin en **Read**: el fader sigue la curva grabada, que puedes editar a mano punto a punto.
+4. En **Off** el plugin calcula el fader en tiempo real sin escribir nada.
 
 ## Instalar en tu Mac
 1. Descarga `AutoFader-component.zip` desde la release **latest** (pestaña Releases del repositorio).

@@ -11,12 +11,25 @@ namespace ParamIDs
     inline constexpr auto rangeDown = "rangeDown";
     inline constexpr auto speed     = "speed";
     inline constexpr auto vocal     = "vocal";
+    inline constexpr auto autoMode  = "autoMode";  // Off / Read / Write
+    inline constexpr auto riderGain = "riderGain"; // posición del fader, la que Logic graba
 }
 
-class AutoFaderProcessor : public juce::AudioProcessor
+enum class AutoMode { Off = 0, Read = 1, Write = 2 };
+
+struct FactoryPreset
+{
+    const char* name;
+    float target, rangeUp, rangeDown;
+    int speed; // 0 Fast, 1 Slow
+    float vocal;
+};
+
+class AutoFaderProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
     AutoFaderProcessor();
+    ~AutoFaderProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -31,10 +44,12 @@ public:
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    // Presets de fábrica: Logic los muestra en su menú de ajustes.
+    static const std::vector<FactoryPreset>& factoryPresets();
+    int getNumPrograms() override;
+    int getCurrentProgram() override { return currentProgram; }
+    void setCurrentProgram (int) override;
+    const juce::String getProgramName (int) override;
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
@@ -47,9 +62,12 @@ public:
     float getInputDb() const noexcept { return inputDb.load(); }
     float getGateDb() const noexcept  { return gateDb.load(); }
     bool  isVoiced() const noexcept   { return voiced.load(); }
+    bool  isWriting() const noexcept  { return writing.load(); }
+    AutoMode getAutoMode() const noexcept { return static_cast<AutoMode> (juce::roundToInt (autoMode->load())); }
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    void timerCallback() override; // escritura de automatización (hilo de mensajes)
 
     juce::AudioProcessorValueTreeState state;
     autofader::RiderEngine engine;
@@ -59,11 +77,18 @@ private:
     std::atomic<float>* rangeDown = nullptr;
     std::atomic<float>* speed     = nullptr;
     std::atomic<float>* vocal     = nullptr;
+    std::atomic<float>* autoMode  = nullptr;
+    std::atomic<float>* riderGain = nullptr;
+    juce::RangedAudioParameter* riderParam = nullptr;
 
     std::atomic<float> faderDb { 0.0f };
     std::atomic<float> inputDb { -100.0f };
     std::atomic<float> gateDb { -100.0f };
     std::atomic<bool>  voiced { false };
+    std::atomic<bool>  playing { false };
+    std::atomic<bool>  writing { false };
+    bool gestureOpen = false;
+    int currentProgram = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AutoFaderProcessor)
 };

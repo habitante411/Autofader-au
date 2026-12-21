@@ -155,15 +155,13 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
     auto& state = processor.getState();
 
     // Fases futuras: visibles con el diseño final, pero atenuadas e inactivas.
-    for (auto* c : { static_cast<juce::Component*> (&mode), static_cast<juce::Component*> (&automation),
-                     static_cast<juce::Component*> (&music) })
+    for (auto* c : { static_cast<juce::Component*> (&mode), static_cast<juce::Component*> (&music) })
     {
         c->setEnabled (false);
         c->setAlpha (futureAlpha);
         addAndMakeVisible (c);
     }
     mode.setSelected (0);
-    automation.setSelected (0);
     music.slider.setRange (0.0, 100.0);
     music.slider.setValue (40.0, juce::dontSendNotification);
     music.format = [] (double v) { return juce::String (juce::roundToInt (v)) + " %"; };
@@ -189,6 +187,34 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
     }
     addAndMakeVisible (speed);
 
+    if (auto* param = state.getParameter (ParamIDs::autoMode))
+    {
+        autoAttachment = std::make_unique<juce::ParameterAttachment> (
+            *param, [this] (float v) { automation.setSelected (juce::roundToInt (v)); }, nullptr);
+        autoAttachment->sendInitialUpdate();
+        automation.onChange = [this] (int i) { autoAttachment->setValueAsCompleteGesture ((float) i); };
+    }
+    addAndMakeVisible (automation);
+
+    // Presets de fábrica (los mismos que muestra Logic en su menú).
+    presets.setTextWhenNothingSelected ("Presets");
+    for (int i = 0; i < processor.getNumPrograms(); ++i)
+        presets.addItem (processor.getProgramName (i), i + 1);
+    presets.onChange = [this]
+    {
+        if (const int id = presets.getSelectedId(); id > 0)
+            processor.setCurrentProgram (id - 1);
+    };
+    presets.setColour (juce::ComboBox::backgroundColourId, ui::colours::well);
+    presets.setColour (juce::ComboBox::outlineColourId, ui::colours::border);
+    presets.setColour (juce::ComboBox::textColourId, ui::colours::text);
+    presets.setColour (juce::ComboBox::arrowColourId, ui::colours::muted);
+    lnf.setColour (juce::PopupMenu::backgroundColourId, ui::colours::header);
+    lnf.setColour (juce::PopupMenu::textColourId, ui::colours::text);
+    lnf.setColour (juce::PopupMenu::highlightedBackgroundColourId, ui::colours::amber);
+    lnf.setColour (juce::PopupMenu::highlightedTextColourId, ui::colours::bg);
+    addAndMakeVisible (presets);
+
     faderHistory.fill (0.0f);
     voiceHistory.fill (-100.0f);
 
@@ -208,6 +234,9 @@ void AutoFaderEditor::timerCallback()
     voiceDb = processor.getInputDb();
     gateDb  = processor.getGateDb();
     voiced  = processor.isVoiced();
+
+    if (presets.getSelectedId() != processor.getCurrentProgram() + 1)
+        presets.setSelectedId (processor.getCurrentProgram() + 1, juce::dontSendNotification);
 
     faderHistory[(size_t) historyPos] = faderDb;
     voiceHistory[(size_t) historyPos] = gateDb;
@@ -235,7 +264,7 @@ void AutoFaderEditor::paint (juce::Graphics& g)
     g.drawText ("AutoFader", h.removeFromLeft (100), juce::Justification::centredLeft);
     g.setColour (colours::dim);
     g.setFont (mono (11.0f));
-    g.drawText ("v0.2", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
+    g.drawText ("v0.3", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
 
     const auto latency = mode.getBounds().withX (mode.getRight() + 14).withWidth (120);
     g.setColour (colours::dim.withMultipliedAlpha (futureAlpha + 0.2f));
@@ -350,8 +379,22 @@ void AutoFaderEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
     g.fillEllipse (led);
     g.setColour (voiced ? colours::teal : colours::dim);
     g.setFont (sans (11.0f, true));
-    g.drawText (voiced ? "Voz detectada" : "Sin voz: fader congelado", status.withTrimmedLeft (8),
+    g.drawText (voiced ? "Voz detectada" : "Silencio o ruido: fader congelado", status.withTrimmedLeft (8),
                 juce::Justification::centredLeft);
+
+    // Estado de la automatización
+    const auto am = processor.getAutoMode();
+    if (am != AutoMode::Off)
+    {
+        const bool w = am == AutoMode::Write;
+        const bool active = processor.isWriting();
+        const juce::String text = w ? (active ? juce::String ("Escribiendo Rider Gain en Logic")
+                                              : juce::String (juce::CharPointer_UTF8 ("Write: pulsa Play en Logic (pista en Latch o Touch)")))
+                                    : juce::String (juce::CharPointer_UTF8 ("Read: el fader sigue la automatización"));
+        g.setColour (w ? colours::red : colours::amber);
+        g.setFont (sans (11.0f, true));
+        g.drawText (text, status, juce::Justification::centredRight);
+    }
 }
 
 void AutoFaderEditor::paintRider (juce::Graphics& g, juce::Rectangle<float> b)
@@ -441,6 +484,7 @@ void AutoFaderEditor::resized()
     headerArea = b.removeFromTop (56);
 
     auto h = headerArea.reduced (20, 13);
+    presets.setBounds (h.withTrimmedLeft (170).withWidth (250));
     automation.setBounds (h.removeFromRight (150));
     h.removeFromRight (16);
     h.removeFromRight (120); // texto de latencia

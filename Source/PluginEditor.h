@@ -93,7 +93,8 @@ private:
     ui::Segmented mode       { { "Studio", "Live" }, ui::colours::amber };
     ui::Segmented automation { { "Off", "Read", "Write" }, ui::colours::amber };
     ui::Segmented speed      { { "Fast", "Slow" }, ui::colours::amber };
-    std::unique_ptr<juce::ParameterAttachment> speedAttachment;
+    std::unique_ptr<juce::ParameterAttachment> speedAttachment, autoAttachment;
+    juce::ComboBox presets;
 
     ui::KnobCard target    { "TARGET",  "Nivel al que empuja", ui::colours::amber, " dB" };
     ui::KnobCard rangeUp   { "RANGE +", juce::CharPointer_UTF8 ("Subida máxima"),       ui::colours::amber, " dB" };
