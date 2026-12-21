@@ -1,110 +1,468 @@
 #include "PluginEditor.h"
 
+namespace
+{
+    juce::FontOptions sans (float size, bool bold = false)
+    {
+        return juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain);
+    }
+
+    juce::FontOptions mono (float size, bool bold = false)
+    {
+        return juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), size,
+                                  bold ? juce::Font::bold : juce::Font::plain);
+    }
+
+    juce::String signedDb (double v, int decimals = 1)
+    {
+        return (v > 0.04 ? "+" : "") + juce::String (v, decimals) + " dB";
+    }
+
+    constexpr float futureAlpha = 0.4f; // controles de fases futuras
+}
+
+//==============================================================================
+namespace ui
+{
+
+void LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
+                                    float startAngle, float endAngle, juce::Slider& s)
+{
+    const auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) w, (float) h);
+    const float r = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f - 4.0f;
+    const auto c = bounds.getCentre();
+    const float angle = startAngle + pos * (endAngle - startAngle);
+    const auto stroke = juce::PathStrokeType (6.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+
+    juce::Path track;
+    track.addCentredArc (c.x, c.y, r, r, 0.0f, startAngle, endAngle, true);
+    g.setColour (colours::track);
+    g.strokePath (track, stroke);
+
+    juce::Path value;
+    value.addCentredArc (c.x, c.y, r, r, 0.0f, startAngle, angle, true);
+    g.setColour (s.findColour (juce::Slider::rotarySliderFillColourId));
+    g.strokePath (value, stroke);
+
+    const float inner = r * 0.65f;
+    g.setColour (colours::knob);
+    g.fillEllipse (c.x - inner, c.y - inner, inner * 2.0f, inner * 2.0f);
+
+    const auto tip = c.getPointOnCircumference (inner * 0.72f, angle);
+    g.setColour (colours::text);
+    g.drawLine ({ c, tip }, 3.0f);
+}
+
+//==============================================================================
+Segmented::Segmented (juce::StringArray l, juce::Colour sel) : labels (std::move (l)), selectedColour (sel)
+{
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void Segmented::setSelected (int index)
+{
+    index = juce::jlimit (0, labels.size() - 1, index);
+    if (index != selected) { selected = index; repaint(); }
+}
+
+juce::Rectangle<float> Segmented::segmentBounds (int i) const
+{
+    auto inner = getLocalBounds().toFloat().reduced (3.0f);
+    const float w = inner.getWidth() / (float) labels.size();
+    return inner.withX (inner.getX() + w * (float) i).withWidth (w);
+}
+
+void Segmented::paint (juce::Graphics& g)
+{
+    g.setColour (colours::well);
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), 8.0f);
+
+    g.setFont (sans (12.0f, true));
+    for (int i = 0; i < labels.size(); ++i)
+    {
+        const auto r = segmentBounds (i);
+        const bool on = i == selected;
+        if (on)
+        {
+            g.setColour (labels[i] == "Write" ? colours::red : selectedColour);
+            g.fillRoundedRectangle (r, 6.0f);
+        }
+        g.setColour (on ? colours::bg : colours::muted);
+        g.drawText (labels[i], r, juce::Justification::centred);
+    }
+}
+
+void Segmented::mouseDown (const juce::MouseEvent& e)
+{
+    if (! isEnabled()) return;
+    for (int i = 0; i < labels.size(); ++i)
+        if (segmentBounds (i).contains (e.position))
+        {
+            setSelected (i);
+            if (onChange) onChange (i);
+        }
+}
+
+//==============================================================================
+KnobCard::KnobCard (juce::String n, juce::String h, juce::Colour colour, juce::String suf)
+    : name (std::move (n)), hint (std::move (h)), suffix (std::move (suf))
+{
+    slider.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f,
+                                juce::MathConstants<float>::pi * 2.75f, true);
+    slider.setColour (juce::Slider::rotarySliderFillColourId, colour);
+    slider.onValueChange = [this] { repaint(); };
+    addAndMakeVisible (slider);
+}
+
+void KnobCard::paint (juce::Graphics& g)
+{
+    auto b = getLocalBounds().toFloat();
+    g.setColour (colours::card);
+    g.fillRoundedRectangle (b, 10.0f);
+    g.setColour (colours::border);
+    g.drawRoundedRectangle (b.reduced (0.5f), 10.0f, 1.0f);
+
+    auto area = getLocalBounds().reduced (8, 12);
+    g.setColour (colours::muted);
+    g.setFont (sans (11.0f, true));
+    g.drawText (name, area.removeFromTop (16), juce::Justification::centred);
+
+    auto bottom = area.removeFromBottom (36);
+    const auto v = slider.getValue();
+    g.setColour (colours::text);
+    g.setFont (mono (14.0f, true));
+    g.drawText (format ? format (v) : juce::String (v, 1) + suffix, bottom.removeFromTop (20), juce::Justification::centred);
+    g.setColour (colours::dim);
+    g.setFont (sans (10.0f));
+    g.drawText (hint, bottom, juce::Justification::centred);
+}
+
+void KnobCard::resized()
+{
+    auto area = getLocalBounds().reduced (8, 12);
+    area.removeFromTop (20);
+    area.removeFromBottom (38);
+    slider.setBounds (area.withSizeKeepingCentre (juce::jmin (area.getWidth(), 90), area.getHeight()));
+}
+
+} // namespace ui
+
+//==============================================================================
 AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
     : AudioProcessorEditor (&p), processor (p)
 {
-    setupKnob (target,    ParamIDs::target,    "Target");
-    setupKnob (rangeUp,   ParamIDs::rangeUp,   "Range +");
-    setupKnob (rangeDown, ParamIDs::rangeDown, "Range -");
-    setupKnob (vocal,     ParamIDs::vocal,     "Vocal");
+    setLookAndFeel (&lnf);
+    auto& state = processor.getState();
 
-    speed.addItemList ({ "Fast", "Slow" }, 1);
+    // Fases futuras: visibles con el diseño final, pero atenuadas e inactivas.
+    for (auto* c : { static_cast<juce::Component*> (&mode), static_cast<juce::Component*> (&automation),
+                     static_cast<juce::Component*> (&music) })
+    {
+        c->setEnabled (false);
+        c->setAlpha (futureAlpha);
+        addAndMakeVisible (c);
+    }
+    mode.setSelected (0);
+    automation.setSelected (0);
+    music.slider.setRange (0.0, 100.0);
+    music.slider.setValue (40.0, juce::dontSendNotification);
+    music.format = [] (double v) { return juce::String (juce::roundToInt (v)) + " %"; };
+
+    target.format    = [] (double v) { return juce::String (v, 1) + " dB"; };
+    rangeUp.format   = [] (double v) { return signedDb (v); };
+    rangeDown.format = [] (double v) { return signedDb (-v); };
+    vocal.format     = [] (double v) { return juce::String (juce::roundToInt (v)) + " dB"; };
+
+    targetAtt    = std::make_unique<SliderAttachment> (state, ParamIDs::target,    target.slider);
+    rangeUpAtt   = std::make_unique<SliderAttachment> (state, ParamIDs::rangeUp,   rangeUp.slider);
+    rangeDownAtt = std::make_unique<SliderAttachment> (state, ParamIDs::rangeDown, rangeDown.slider);
+    vocalAtt     = std::make_unique<SliderAttachment> (state, ParamIDs::vocal,     vocal.slider);
+    for (auto* k : { &target, &rangeUp, &rangeDown, &vocal })
+        addAndMakeVisible (k);
+
+    if (auto* param = state.getParameter (ParamIDs::speed))
+    {
+        speedAttachment = std::make_unique<juce::ParameterAttachment> (
+            *param, [this] (float v) { speed.setSelected (juce::roundToInt (v)); }, nullptr);
+        speedAttachment->sendInitialUpdate();
+        speed.onChange = [this] (int i) { speedAttachment->setValueAsCompleteGesture ((float) i); };
+    }
     addAndMakeVisible (speed);
-    speedAttachment = std::make_unique<ComboAttachment> (processor.getState(), ParamIDs::speed, speed);
-    speedLabel.setText ("Speed", juce::dontSendNotification);
-    speedLabel.setJustificationType (juce::Justification::centred);
-    addAndMakeVisible (speedLabel);
 
-    setSize (680, 280);
+    faderHistory.fill (0.0f);
+    voiceHistory.fill (-100.0f);
+
+    setSize (960, 600);
     startTimerHz (30);
 }
 
-AutoFaderEditor::~AutoFaderEditor() { stopTimer(); }
-
-void AutoFaderEditor::setupKnob (Knob& k, const juce::String& paramId, const juce::String& name)
+AutoFaderEditor::~AutoFaderEditor()
 {
-    k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 20);
-    addAndMakeVisible (k.slider);
-    k.attachment = std::make_unique<SliderAttachment> (processor.getState(), paramId, k.slider);
-    k.label.setText (name, juce::dontSendNotification);
-    k.label.setJustificationType (juce::Justification::centred);
-    addAndMakeVisible (k.label);
+    stopTimer();
+    setLookAndFeel (nullptr);
 }
 
 void AutoFaderEditor::timerCallback()
 {
-    shownFaderDb = processor.getFaderDb();
-    shownInputDb = processor.getInputDb();
-    shownGateDb  = processor.getGateDb();
-    shownVoiced  = processor.isVoiced();
-    // Se repinta todo el fondo (medidor, textos y piloto de voz); antes los
-    // textos bajo el medidor quedaban fuera de la zona repintada.
-    repaint();
+    faderDb = processor.getFaderDb();
+    voiceDb = processor.getInputDb();
+    gateDb  = processor.getGateDb();
+    voiced  = processor.isVoiced();
+
+    faderHistory[(size_t) historyPos] = faderDb;
+    voiceHistory[(size_t) historyPos] = gateDb;
+    historyPos = (historyPos + 1) % historySize;
+
+    repaint (graphArea);
+    repaint (riderArea);
 }
 
+//==============================================================================
 void AutoFaderEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colour (0xff1e1f22));
+    using namespace ui;
+    g.fillAll (colours::bg);
 
-    g.setColour (juce::Colours::white);
-    g.setFont (18.0f);
-    g.drawText ("AutoFader", 16, 8, 200, 24, juce::Justification::left);
+    // Cabecera
+    g.setColour (colours::header);
+    g.fillRect (headerArea);
+    g.setColour (colours::border);
+    g.drawHorizontalLine (headerArea.getBottom() - 1, 0.0f, (float) getWidth());
 
-    // Medidor del fader: centro = 0 dB, escala ±12 dB.
-    auto m = meterArea.toFloat();
-    g.setColour (juce::Colour (0xff2b2d31));
-    g.fillRoundedRectangle (m, 4.0f);
+    auto h = headerArea.reduced (20, 0);
+    g.setColour (colours::text);
+    g.setFont (sans (18.0f, true));
+    g.drawText ("AutoFader", h.removeFromLeft (100), juce::Justification::centredLeft);
+    g.setColour (colours::dim);
+    g.setFont (mono (11.0f));
+    g.drawText ("v0.2", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
 
-    const auto yFor = [&] (float db)
+    const auto latency = mode.getBounds().withX (mode.getRight() + 14).withWidth (120);
+    g.setColour (colours::dim.withMultipliedAlpha (futureAlpha + 0.2f));
+    g.drawText ("Latencia 0 ms", latency, juce::Justification::centredLeft);
+
+    // Gráfica y panel Rider
+    paintGraph (g, graphArea.toFloat());
+    paintRider (g, riderArea.toFloat());
+
+    // Fila Speed / Sidechain
+    auto row = speedRow;
+    g.setColour (colours::muted);
+    g.setFont (sans (11.0f, true));
+    g.drawText ("SPEED", row.removeFromLeft (56), juce::Justification::centredLeft);
+
+    auto pill = row.removeFromRight (190).toFloat();
+    g.setOpacity (1.0f);
+    g.setColour (colours::card.withAlpha (futureAlpha + 0.3f));
+    g.fillRoundedRectangle (pill, 6.0f);
+    g.setColour (colours::border);
+    g.drawRoundedRectangle (pill.reduced (0.5f), 6.0f, 1.0f);
+    g.setColour (colours::dim);
+    g.setFont (mono (12.0f, true));
+    g.drawText ("Sin sidechain", pill, juce::Justification::centred);
+    g.setColour (colours::muted.withMultipliedAlpha (0.7f));
+    g.setFont (sans (11.0f));
+    g.drawText ("Sidechain", row.removeFromRight (70), juce::Justification::centredRight);
+}
+
+void AutoFaderEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
+{
+    using namespace ui;
+    g.setColour (colours::well);
+    g.fillRoundedRectangle (b, 10.0f);
+    g.setColour (colours::wellLine);
+    g.drawRoundedRectangle (b.reduced (0.5f), 10.0f, 1.0f);
+
+    const float scaleDb = juce::jmax (6.0f, (float) rangeUp.slider.getValue(), (float) rangeDown.slider.getValue());
+    const float mid = b.getCentreY(), band = b.getHeight() * 0.32f;
+    const auto yForGain = [&] (float db) { return mid - juce::jlimit (-1.0f, 1.0f, db / scaleDb) * band; };
+
+    // Zona del rango y línea de 0 dB
+    const float top = yForGain ((float) rangeUp.slider.getValue());
+    const float bot = yForGain (-(float) rangeDown.slider.getValue());
+    g.setColour (colours::amber.withAlpha (0.05f));
+    g.fillRect (b.getX(), top, b.getWidth(), bot - top);
+    g.setColour (colours::wellLine);
+    g.drawHorizontalLine ((int) top, b.getX(), b.getRight());
+    g.drawHorizontalLine ((int) bot, b.getX(), b.getRight());
     {
-        return juce::jmap (juce::jlimit (-12.0f, 12.0f, db), 12.0f, -12.0f, m.getY(), m.getBottom());
+        juce::Path zero;
+        zero.startNewSubPath (b.getX(), mid);
+        zero.lineTo (b.getRight(), mid);
+        const float dashes[] = { 4.0f, 4.0f };
+        juce::PathStrokeType (1.0f).createDashedStroke (zero, zero, dashes, 2);
+        g.setColour (colours::track);
+        g.fillPath (zero);
+    }
+
+    // Envolvente de la voz (nivel instantáneo, -70..0 dB) y curva del fader
+    const float dx = b.getWidth() / (float) (historySize - 1);
+    juce::Path env, fader;
+    juce::Array<juce::Point<float>> lower;
+    for (int i = 0; i < historySize; ++i)
+    {
+        const int idx = (historyPos + i) % historySize;
+        const float x = b.getX() + dx * (float) i;
+        const float amp = juce::jlimit (0.0f, 1.0f, (voiceHistory[(size_t) idx] + 70.0f) / 70.0f) * b.getHeight() * 0.38f;
+        if (i == 0) env.startNewSubPath (x, mid - amp); else env.lineTo (x, mid - amp);
+        lower.add ({ x, mid + amp });
+
+        const float y = yForGain (faderHistory[(size_t) idx]);
+        if (i == 0) fader.startNewSubPath (x, y); else fader.lineTo (x, y);
+    }
+    for (int i = lower.size(); --i >= 0;)
+        env.lineTo (lower[i]);
+    env.closeSubPath();
+
+    g.saveState();
+    g.reduceClipRegion (b.toNearestInt().reduced (1));
+    g.setColour (colours::voice.withAlpha (0.55f));
+    g.fillPath (env);
+    g.setColour (colours::amber);
+    g.strokePath (fader, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.restoreState();
+
+    // Leyenda
+    auto legend = b.toNearestInt().reduced (14, 10).removeFromTop (16);
+    const auto item = [&] (juce::Colour c, float h, const juce::String& text, float alpha)
+    {
+        auto r = legend.removeFromLeft (juce::jmax (70, juce::GlyphArrangement::getStringWidthInt (sans (11.0f), text) + 26));
+        g.setColour (c.withMultipliedAlpha (alpha));
+        g.fillRoundedRectangle (r.removeFromLeft (14).toFloat().withSizeKeepingCentre (14.0f, h), 1.5f);
+        g.setColour (colours::muted.withMultipliedAlpha (alpha));
+        g.setFont (sans (11.0f));
+        g.drawText (text, r.withTrimmedLeft (6), juce::Justification::centredLeft);
+        legend.removeFromLeft (10);
     };
+    item (colours::amber, 3.0f, "Fader virtual", 1.0f);
+    item (colours::voice, 8.0f, "Voz", 1.0f);
+    item (colours::grey, 3.0f, juce::String (juce::CharPointer_UTF8 ("Música (sidechain)")), futureAlpha);
 
-    const float zero = yFor (0.0f), pos = yFor (shownFaderDb);
-    g.setColour (shownFaderDb >= 0.0f ? juce::Colour (0xff4caf50) : juce::Colour (0xffff9800));
-    g.fillRect (m.getX() + 6.0f, juce::jmin (zero, pos), m.getWidth() - 12.0f, std::abs (pos - zero));
+    g.setColour (colours::dim);
+    g.setFont (mono (11.0f));
+    g.drawText ("+" + juce::String (scaleDb, 0) + " / 0 / -" + juce::String (scaleDb, 0) + " dB",
+                b.toNearestInt().reduced (14, 10).removeFromTop (16), juce::Justification::centredRight);
 
-    g.setColour (juce::Colours::grey);
-    g.drawHorizontalLine ((int) zero, m.getX(), m.getRight());
-
-    g.setColour (juce::Colours::white);
-    g.setFont (13.0f);
-    g.drawText (juce::String (shownFaderDb, 1) + " dB",
-                meterArea.withY (meterArea.getBottom() + 4).withHeight (18), juce::Justification::centred);
-    g.setColour (juce::Colours::lightgrey);
-    g.drawText ("Voz " + juce::String (juce::jmax (-99.0f, shownInputDb), 1),
-                meterArea.withY (meterArea.getBottom() + 22).withHeight (16), juce::Justification::centred);
-
-    // Piloto de voz: verde cuando el plugin considera que hay canto/habla,
-    // gris en silencio, ruido o respiraciones (el fader se congela).
-    auto v = voiceArea.toFloat();
-    const auto led = v.removeFromLeft (14.0f).withSizeKeepingCentre (10.0f, 10.0f);
-    g.setColour (shownVoiced ? juce::Colour (0xff4caf50) : juce::Colour (0xff4a4d55));
+    // Piloto de voz
+    auto status = b.toNearestInt().reduced (14, 10).removeFromBottom (16);
+    const auto led = status.removeFromLeft (10).toFloat().withSizeKeepingCentre (8.0f, 8.0f);
+    g.setColour (voiced ? colours::teal : colours::track);
     g.fillEllipse (led);
-    g.setColour (juce::Colours::lightgrey);
-    g.setFont (13.0f);
-    g.drawText (shownVoiced ? "Voz detectada" : "Sin voz (fader congelado)", v.withTrimmedLeft (6.0f),
+    g.setColour (voiced ? colours::teal : colours::dim);
+    g.setFont (sans (11.0f, true));
+    g.drawText (voiced ? "Voz detectada" : "Sin voz: fader congelado", status.withTrimmedLeft (8),
                 juce::Justification::centredLeft);
 }
 
-void AutoFaderEditor::resized()
+void AutoFaderEditor::paintRider (juce::Graphics& g, juce::Rectangle<float> b)
 {
-    auto area = getLocalBounds().reduced (16).withTrimmedTop (28);
+    using namespace ui;
+    g.setColour (colours::card);
+    g.fillRoundedRectangle (b, 10.0f);
+    g.setColour (colours::border);
+    g.drawRoundedRectangle (b.reduced (0.5f), 10.0f, 1.0f);
 
-    meterArea = area.removeFromRight (70).withTrimmedBottom (44);
-    area.removeFromRight (16);
-    voiceArea = area.removeFromBottom (22);
-    area.removeFromBottom (6);
+    auto area = b.reduced (12.0f, 14.0f);
+    g.setColour (colours::muted);
+    g.setFont (sans (11.0f, true));
+    g.drawText ("RIDER", area.removeFromTop (16.0f), juce::Justification::centred);
 
-    const int w = area.getWidth() / 5;
-    for (auto* k : { &target, &rangeUp, &rangeDown, &vocal })
+    auto footer = area.removeFromBottom (62.0f);
+    area.removeFromTop (12.0f);
+    area.removeFromBottom (12.0f);
+
+    const float scaleDb = juce::jmax (6.0f, (float) rangeUp.slider.getValue(), (float) rangeDown.slider.getValue());
+    const auto yFor = [&] (float db)
     {
-        auto col = area.removeFromLeft (w);
-        k->label.setBounds (col.removeFromTop (20));
-        k->slider.setBounds (col.reduced (4));
+        return juce::jmap (juce::jlimit (-scaleDb, scaleDb, db), scaleDb, -scaleDb, area.getY() + 11.0f, area.getBottom() - 11.0f);
+    };
+
+    // Escala
+    auto scale = area.withWidth (28.0f).withX (area.getCentreX() - 50.0f);
+    g.setColour (colours::dim);
+    g.setFont (mono (10.0f));
+    for (float f : { 1.0f, 0.5f, 0.0f, -0.5f, -1.0f })
+    {
+        const float db = f * scaleDb;
+        const juce::String t = db > 0 ? "+" + juce::String (db, 0) : (db < 0 ? juce::String (db, 0) : "0");
+        g.drawText (t, scale.withY (yFor (db) - 7.0f).withHeight (14.0f), juce::Justification::centredRight);
     }
 
-    auto col = area;
-    speedLabel.setBounds (col.removeFromTop (20));
-    speed.setBounds (col.withSizeKeepingCentre (col.getWidth() - 12, 26));
+    // Carril del fader, relleno desde 0 dB y tapa
+    const float trackX = area.getCentreX() - 4.0f;
+    auto trackR = juce::Rectangle<float> (trackX, area.getY(), 8.0f, area.getHeight());
+    g.setColour (colours::well);
+    g.fillRoundedRectangle (trackR, 4.0f);
+
+    const float y0 = yFor (0.0f), yc = yFor (faderDb);
+    g.setColour (colours::amber.withAlpha (0.5f));
+    g.fillRoundedRectangle (trackR.withY (juce::jmin (y0, yc)).withHeight (std::abs (yc - y0)), 4.0f);
+
+    auto cap = juce::Rectangle<float> (44.0f, 22.0f).withCentre ({ trackR.getCentreX(), yc });
+    g.setColour (juce::Colours::black.withAlpha (0.4f));
+    g.fillRoundedRectangle (cap.translated (0.0f, 2.0f), 4.0f);
+    g.setColour (juce::Colour (0xffd9dce2));
+    g.fillRoundedRectangle (cap, 4.0f);
+    g.setColour (colours::bg);
+    g.fillRect (cap.withSizeKeepingCentre (30.0f, 2.0f));
+
+    // Medidores: voz (entrada) y salida estimada
+    const auto meterFrac = [] (float db) { return juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f); };
+    const float outDb = gateDb + faderDb;
+    float mx = trackR.getRight() + 22.0f;
+    for (auto [db, c] : { std::pair<float, juce::Colour> { gateDb, colours::voice },
+                          std::pair<float, juce::Colour> { outDb, colours::teal } })
+    {
+        auto m = juce::Rectangle<float> (mx, area.getY(), 6.0f, area.getHeight());
+        g.setColour (colours::well);
+        g.fillRoundedRectangle (m, 3.0f);
+        g.setColour (c);
+        g.fillRoundedRectangle (m.withTrimmedTop (m.getHeight() * (1.0f - meterFrac (db))), 3.0f);
+        mx += 10.0f;
+    }
+
+    // Lectura
+    g.setColour (colours::amber);
+    g.setFont (mono (22.0f, true));
+    g.drawText (signedDb (faderDb), footer.removeFromTop (30.0f), juce::Justification::centred);
+    g.setColour (colours::dim);
+    g.setFont (sans (10.0f));
+    const bool hasVoice = voiceDb > -99.0f;
+    g.drawText ("Voz " + (hasVoice ? juce::String (voiceDb, 1) + " dB" : juce::String ("--")),
+                footer.removeFromTop (15.0f), juce::Justification::centred);
+    g.drawText ("Salida " + (hasVoice ? juce::String (voiceDb + faderDb, 1) + " dB" : juce::String ("--")),
+                footer.removeFromTop (15.0f), juce::Justification::centred);
+}
+
+//==============================================================================
+void AutoFaderEditor::resized()
+{
+    auto b = getLocalBounds();
+    headerArea = b.removeFromTop (56);
+
+    auto h = headerArea.reduced (20, 13);
+    automation.setBounds (h.removeFromRight (150));
+    h.removeFromRight (16);
+    h.removeFromRight (120); // texto de latencia
+    h.removeFromRight (8);
+    mode.setBounds (h.removeFromRight (120));
+
+    auto content = b.reduced (20, 16);
+    riderArea = content.removeFromRight (150);
+    content.removeFromRight (16);
+
+    graphArea = content.removeFromTop (250);
+    content.removeFromTop (16);
+    speedRow = content.removeFromBottom (30);
+    content.removeFromBottom (16);
+
+    const int gap = 12;
+    const int w = (content.getWidth() - gap * 4) / 5;
+    for (auto* k : { &target, &rangeUp, &rangeDown, &music, &vocal })
+    {
+        k->setBounds (content.removeFromLeft (w));
+        content.removeFromLeft (gap);
+    }
+
+    speed.setBounds (speedRow.withTrimmedLeft (56).withWidth (120));
 }
