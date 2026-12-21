@@ -13,6 +13,8 @@ namespace ParamIDs
     inline constexpr auto vocal     = "vocal";
     inline constexpr auto autoMode  = "autoMode";  // Off / Read / Write
     inline constexpr auto riderGain = "riderGain"; // posición del fader, la que Logic graba
+    inline constexpr auto mode      = "mode";      // Studio (lookahead) / Live (latencia 0)
+    inline constexpr auto peakGuard = "peakGuard"; // Off / Suave / Fuerte
 }
 
 enum class AutoMode { Off = 0, Read = 1, Write = 2 };
@@ -63,6 +65,8 @@ public:
     float getGateDb() const noexcept  { return gateDb.load(); }
     bool  isVoiced() const noexcept   { return voiced.load(); }
     bool  isWriting() const noexcept  { return writing.load(); }
+    float getGuardDb() const noexcept { return guardDb.load(); }
+    bool  isStudio() const noexcept   { return mode->load() < 0.5f; }
     AutoMode getAutoMode() const noexcept { return static_cast<AutoMode> (juce::roundToInt (autoMode->load())); }
 
 private:
@@ -79,12 +83,17 @@ private:
     std::atomic<float>* vocal     = nullptr;
     std::atomic<float>* autoMode  = nullptr;
     std::atomic<float>* riderGain = nullptr;
+    std::atomic<float>* mode      = nullptr;
+    std::atomic<float>* peakGuard = nullptr;
+    std::atomic<int> reportedLatency { -1 };
+    void updateLatency();
     juce::RangedAudioParameter* riderParam = nullptr;
 
     std::atomic<float> faderDb { 0.0f };
     std::atomic<float> inputDb { -100.0f };
     std::atomic<float> gateDb { -100.0f };
     std::atomic<bool>  voiced { false };
+    std::atomic<float> guardDb { 0.0f };
     std::atomic<bool>  playing { false };
     std::atomic<bool>  writing { false };
     bool gestureOpen = false;

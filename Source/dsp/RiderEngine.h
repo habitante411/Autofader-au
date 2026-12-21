@@ -11,12 +11,14 @@
 
 #include <algorithm>
 #include <array>
+#include <vector>
 #include <cmath>
 
 namespace autofader
 {
 
 enum class Speed { Fast, Slow };
+enum class PeakGuard { Off, Soft, Strong };
 
 struct RiderSettings
 {
@@ -25,6 +27,13 @@ struct RiderSettings
     float rangeDownDb    = 6.0f;   // cuánto puede bajar el fader como máximo
     float vocalThreshDb  = -45.0f; // Vocal Sensitivity: por debajo no se considera voz
     Speed speed          = Speed::Slow;
+
+    // Studio: el análisis va 30 ms por delante del audio (latencia de 30 ms
+    // que Logic compensa). Live: sin latencia.
+    bool  studio         = true;
+    // Control de picos: baja rápido la ganancia en ataques y explosivas que
+    // superan el Target en más de 9 dB (Soft) o 6 dB (Strong).
+    PeakGuard peakGuard  = PeakGuard::Soft;
 
     // Modo Read: el fader no se calcula, sigue la automatización (externalGainDb).
     bool  readMode       = false;
@@ -75,13 +84,21 @@ public:
         {
             hp1[ch].setHighPass (fs, 120.0); hp2[ch].setHighPass (fs, 120.0);
             lp[ch].setLowPass (fs, 8000.0);
+            delay[ch].assign ((size_t) (lookaheadMs * 0.001 * fs) + 2, 0.0f);
         }
         reset();
     }
 
     void reset()
     {
-        for (int ch = 0; ch < maxChannels; ++ch) { hp1[ch].reset(); hp2[ch].reset(); lp[ch].reset(); }
+        for (int ch = 0; ch < maxChannels; ++ch)
+        {
+            hp1[ch].reset(); hp2[ch].reset(); lp[ch].reset();
+            std::fill (delay[ch].begin(), delay[ch].end(), 0.0f);
+        }
+        delayPos = 0;
+        fastSquare = 0.0;
+        guardDb = 0.0;
         meanSquare = -1.0; // sin medir todavía
         gateSquare = 0.0;
         gainDb = 0.0;
@@ -114,16 +131,32 @@ public:
         const double relRatio = dbToPower (-15.0f);
         const int relOverride = static_cast<int> (0.5 * fs);
 
+        const int look = settings.studio ? getLookaheadSamples() : 0;
+        const int dlen = (int) delay[0].size();
+        const bool guardOn = settings.peakGuard != PeakGuard::Off;
+        const double ceilingDb = settings.targetDb + (settings.peakGuard == PeakGuard::Strong ? 6.0 : 9.0);
+        const double maxCutDb  = settings.peakGuard == PeakGuard::Strong ? 12.0 : 6.0;
+        const double guardAtt  = coef (settings.studio ? 8.0 : 2.0);
+        const double guardRel  = coef (120.0);
+
         for (int i = 0; i < numSamples; ++i)
         {
             // Energía media entre canales de la señal filtrada en banda de voz.
-            double e = 0.0;
+            double e = 0.0, full = 0.0;
             for (int ch = 0; ch < numChannels; ++ch)
             {
-                const double x = lp[ch].process (hp2[ch].process (hp1[ch].process (channels[ch][i])));
+                const double in = channels[ch][i];
+                const double x = lp[ch].process (hp2[ch].process (hp1[ch].process (in)));
                 e += x * x;
+                full += in * in;
             }
             e /= std::max (1, numChannels);
+            full /= std::max (1, numChannels);
+
+            // Nivel de banda completa a muy corto plazo (5 ms) para el control
+            // de picos: las explosivas (p, t, b) tienen mucha energía grave que
+            // el detector de voz filtra a propósito.
+            fastSquare += (1.0 - gateCoef) * (full - fastSquare);
 
             // Puerta de voz rápida con histéresis y hold: abre al superar el
             // umbral, cierra solo si cae 6 dB por debajo durante más que el hold
@@ -189,9 +222,34 @@ public:
                 gainDb += (1.0 - c) * (wanted - gainDb);
             }
 
-            const float g = static_cast<float> (std::pow (10.0, gainDb / 20.0));
+            // Control de picos: si el ataque, ya con el fader aplicado, supera el
+            // techo, baja deprisa (y vuelve en ~120 ms). En Studio el audio va
+            // retrasado, así que la bajada empieza antes de que llegue el pico.
+            if (guardOn)
+            {
+                const double shortDb = 10.0 * std::log10 (fastSquare + 1e-20);
+                const double need = std::clamp (ceilingDb - (shortDb + gainDb), -maxCutDb, 0.0);
+                const double c = need < guardDb ? guardAtt : guardRel;
+                guardDb += (1.0 - c) * (need - guardDb);
+            }
+            else
+            {
+                guardDb *= 0.999;
+            }
+
+            const float g = static_cast<float> (std::pow (10.0, (gainDb + guardDb) / 20.0));
             for (int ch = 0; ch < numChannels; ++ch)
-                channels[ch][i] *= g;
+            {
+                float out = channels[ch][i];
+                if (look > 0)
+                {
+                    auto& d = delay[ch];
+                    d[(size_t) delayPos] = out;
+                    out = d[(size_t) ((delayPos - look + dlen) % dlen)];
+                }
+                channels[ch][i] = out * g;
+            }
+            if (++delayPos >= dlen) delayPos = 0;
         }
     }
 
@@ -202,6 +260,8 @@ public:
     // Nivel instantáneo de la puerta, para mostrarlo junto al umbral.
     float getGateDb() const noexcept  { return static_cast<float> (10.0 * std::log10 (gateSquare + 1e-12)); }
     bool isVoiced() const noexcept    { return voiced; }
+    float getGuardDb() const noexcept { return static_cast<float> (guardDb); }
+    int getLookaheadSamples() const noexcept { return static_cast<int> (lookaheadMs * 0.001 * fs); }
     float getNoiseFloorDb() const noexcept { return static_cast<float> (10.0 * std::log10 (noiseFloor + 1e-12)); }
 
 private:
@@ -228,6 +288,7 @@ private:
     static constexpr int    numSegments = 4;      // ventana de ~4 s
     static constexpr double digitalSilence = 1.0e-10; // -100 dB
     static constexpr double readSmoothMs = 20.0;
+    static constexpr double lookaheadMs = 30.0;
 
     RiderSettings settings;
     double fs = 44100.0;
@@ -239,6 +300,10 @@ private:
     bool voiced = false;
     int holdLeft = 0;
     int relBlocked = 0;
+
+    std::vector<float> delay[maxChannels];
+    int delayPos = 0;
+    double fastSquare = 0.0, guardDb = 0.0;
 
     std::array<double, numSegments> segMin {};
     double segCurMin = 1.0e9, noiseFloor = 0.0, chunkSum = 0.0;

@@ -15,6 +15,8 @@ AutoFaderProcessor::AutoFaderProcessor()
     autoMode  = state.getRawParameterValue (ParamIDs::autoMode);
     riderGain = state.getRawParameterValue (ParamIDs::riderGain);
     riderParam = state.getParameter (ParamIDs::riderGain);
+    mode      = state.getRawParameterValue (ParamIDs::mode);
+    peakGuard = state.getRawParameterValue (ParamIDs::peakGuard);
 
     startTimerHz (50);
 }
@@ -47,6 +49,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoFaderProcessor::createLa
                                                         AudioParameterChoiceAttributes().withAutomatable (false)));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::riderGain, 1 }, "Rider Gain",
                                                        NormalisableRange<float> (-12.0f, 12.0f, 0.01f), 0.0f, dB));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::mode, 1 }, "Mode",
+                                                        StringArray { "Studio", "Live" }, 0,
+                                                        AudioParameterChoiceAttributes().withAutomatable (false)));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::peakGuard, 1 }, "Peak Control",
+                                                        StringArray { "Off", "Suave", "Fuerte" }, 1));
     return layout;
 }
 
@@ -109,6 +116,19 @@ bool AutoFaderProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
 void AutoFaderProcessor::prepareToPlay (double sampleRate, int)
 {
     engine.prepare (sampleRate);
+    reportedLatency.store (-1);
+    updateLatency();
+}
+
+void AutoFaderProcessor::updateLatency()
+{
+    // Studio: el audio sale 30 ms tarde y Logic lo compensa. Live: latencia 0.
+    const int latency = isStudio() ? engine.getLookaheadSamples() : 0;
+    if (latency != reportedLatency.load())
+    {
+        reportedLatency.store (latency);
+        setLatencySamples (latency);
+    }
 }
 
 void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -130,6 +150,8 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     s.rangeDownDb   = rangeDown->load();
     s.speed         = speed->load() < 0.5f ? autofader::Speed::Fast : autofader::Speed::Slow;
     s.vocalThreshDb = vocal->load();
+    s.studio        = isStudio() && reportedLatency.load() > 0;
+    s.peakGuard     = static_cast<autofader::PeakGuard> (juce::roundToInt (peakGuard->load()));
     // Read: el fader sigue la curva de "Rider Gain" escrita en Logic.
     s.readMode       = getAutoMode() == AutoMode::Read;
     s.externalGainDb = riderGain->load();
@@ -141,6 +163,7 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     inputDb.store (engine.getLevelDb());
     gateDb.store (engine.getGateDb());
     voiced.store (engine.isVoiced());
+    guardDb.store (engine.getGuardDb());
 }
 
 void AutoFaderProcessor::timerCallback()
@@ -148,6 +171,8 @@ void AutoFaderProcessor::timerCallback()
     // Write: mientras Logic reproduce, el plugin "toca" su parámetro Rider Gain
     // como si fuera un fader físico. Con la pista en Latch o Touch, Logic graba
     // esos movimientos en la automatización de "AutoFader > Rider Gain".
+    updateLatency();
+
     if (riderParam == nullptr)
         return;
 

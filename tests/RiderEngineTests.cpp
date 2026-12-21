@@ -61,6 +61,7 @@ static void run (RiderEngine& e, std::vector<float>& x, int block = 256)
 int main()
 {
     RiderSettings s; // target -18, rango ±6, Slow
+    s.studio = false; s.peakGuard = PeakGuard::Off; // las pruebas de nivel miden solo el fader
 
     {   // Una voz 4 dB por debajo del objetivo sube hasta el objetivo.
         RiderEngine e; e.prepare (48000); e.setSettings (s);
@@ -168,6 +169,24 @@ int main()
         auto x = voice (-35.0, 1.0); run (e, x);
         check (std::abs (e.getGainDb() + 4.5f) < 0.01f, "Read: fader = automatizacion (-4.5 dB)", e.getGainDb());
         s.readMode = false;
+    }
+
+    {   // Control de picos con anticipación: una explosiva 16 dB por encima de la
+        // voz sale bastante más baja que sin control, y el resto no cambia.
+        auto peakOut = [&] (bool studio, PeakGuard pg)
+        {
+            RiderSettings t = s; t.studio = studio; t.peakGuard = pg; t.targetDb = -20.0f;
+            RiderEngine e; e.prepare (48000); e.setSettings (t);
+            auto x = voice (-20.0, 3.0);
+            auto burst = sine (-4.0, 0.02, 150.0);
+            std::copy (burst.begin(), burst.end(), x.begin() + 2 * 48000);
+            run (e, x);
+            float pk = 0.0f;
+            for (size_t i = size_t (1.9 * 48000); i < size_t (2.2 * 48000); ++i) pk = std::max (pk, std::abs (x[i]));
+            return 20.0 * std::log10 (pk);
+        };
+        const double off = peakOut (false, PeakGuard::Off), soft = peakOut (true, PeakGuard::Soft);
+        check (off - soft > 4.0, "explosiva: Studio + picos Suave la baja > 4 dB", off - soft);
     }
 
     std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);

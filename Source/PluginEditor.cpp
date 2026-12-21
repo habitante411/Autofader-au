@@ -155,13 +155,9 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
     auto& state = processor.getState();
 
     // Fases futuras: visibles con el diseño final, pero atenuadas e inactivas.
-    for (auto* c : { static_cast<juce::Component*> (&mode), static_cast<juce::Component*> (&music) })
-    {
-        c->setEnabled (false);
-        c->setAlpha (futureAlpha);
-        addAndMakeVisible (c);
-    }
-    mode.setSelected (0);
+    music.setEnabled (false);
+    music.setAlpha (futureAlpha);
+    addAndMakeVisible (music);
     music.slider.setRange (0.0, 100.0);
     music.slider.setValue (40.0, juce::dontSendNotification);
     music.format = [] (double v) { return juce::String (juce::roundToInt (v)) + " %"; };
@@ -178,23 +174,10 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
     for (auto* k : { &target, &rangeUp, &rangeDown, &vocal })
         addAndMakeVisible (k);
 
-    if (auto* param = state.getParameter (ParamIDs::speed))
-    {
-        speedAttachment = std::make_unique<juce::ParameterAttachment> (
-            *param, [this] (float v) { speed.setSelected (juce::roundToInt (v)); }, nullptr);
-        speedAttachment->sendInitialUpdate();
-        speed.onChange = [this] (int i) { speedAttachment->setValueAsCompleteGesture ((float) i); };
-    }
-    addAndMakeVisible (speed);
-
-    if (auto* param = state.getParameter (ParamIDs::autoMode))
-    {
-        autoAttachment = std::make_unique<juce::ParameterAttachment> (
-            *param, [this] (float v) { automation.setSelected (juce::roundToInt (v)); }, nullptr);
-        autoAttachment->sendInitialUpdate();
-        automation.onChange = [this] (int i) { autoAttachment->setValueAsCompleteGesture ((float) i); };
-    }
-    addAndMakeVisible (automation);
+    attachSegmented (speed, ParamIDs::speed, speedAttachment);
+    attachSegmented (automation, ParamIDs::autoMode, autoAttachment);
+    attachSegmented (mode, ParamIDs::mode, modeAttachment);
+    attachSegmented (peaks, ParamIDs::peakGuard, peaksAttachment);
 
     // Presets de fábrica (los mismos que muestra Logic en su menú).
     presets.setTextWhenNothingSelected ("Presets");
@@ -222,6 +205,19 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
     startTimerHz (30);
 }
 
+void AutoFaderEditor::attachSegmented (ui::Segmented& seg, const char* paramId,
+                                       std::unique_ptr<juce::ParameterAttachment>& att)
+{
+    if (auto* param = processor.getState().getParameter (paramId))
+    {
+        att = std::make_unique<juce::ParameterAttachment> (
+            *param, [&seg] (float v) { seg.setSelected (juce::roundToInt (v)); }, nullptr);
+        att->sendInitialUpdate();
+        seg.onChange = [&att] (int i) { att->setValueAsCompleteGesture ((float) i); };
+    }
+    addAndMakeVisible (seg);
+}
+
 AutoFaderEditor::~AutoFaderEditor()
 {
     stopTimer();
@@ -244,6 +240,7 @@ void AutoFaderEditor::timerCallback()
 
     repaint (graphArea);
     repaint (riderArea);
+    repaint (headerArea);
 }
 
 //==============================================================================
@@ -264,11 +261,12 @@ void AutoFaderEditor::paint (juce::Graphics& g)
     g.drawText ("AutoFader", h.removeFromLeft (100), juce::Justification::centredLeft);
     g.setColour (colours::dim);
     g.setFont (mono (11.0f));
-    g.drawText ("v0.3", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
+    g.drawText ("v0.4", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
 
     const auto latency = mode.getBounds().withX (mode.getRight() + 14).withWidth (120);
-    g.setColour (colours::dim.withMultipliedAlpha (futureAlpha + 0.2f));
-    g.drawText ("Latencia 0 ms", latency, juce::Justification::centredLeft);
+    g.setColour (colours::dim);
+    g.setFont (mono (11.0f));
+    g.drawText (processor.isStudio() ? "Lookahead 30 ms" : "Latencia 0 ms", latency, juce::Justification::centredLeft);
 
     // Gráfica y panel Rider
     paintGraph (g, graphArea.toFloat());
@@ -279,6 +277,7 @@ void AutoFaderEditor::paint (juce::Graphics& g)
     g.setColour (colours::muted);
     g.setFont (sans (11.0f, true));
     g.drawText ("SPEED", row.removeFromLeft (56), juce::Justification::centredLeft);
+    g.drawText ("PICOS", peaks.getBounds().withX (peaks.getX() - 56).withWidth (52), juce::Justification::centredLeft);
 
     auto pill = row.removeFromRight (190).toFloat();
     g.setOpacity (1.0f);
@@ -509,4 +508,5 @@ void AutoFaderEditor::resized()
     }
 
     speed.setBounds (speedRow.withTrimmedLeft (56).withWidth (120));
+    peaks.setBounds (speedRow.withTrimmedLeft (56 + 120 + 28 + 56).withWidth (180));
 }
