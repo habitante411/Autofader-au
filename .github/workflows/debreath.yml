@@ -11,6 +11,9 @@ on:
       - '.github/workflows/debreath.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 defaults:
   run:
     working-directory: debreath
@@ -47,3 +50,14 @@ jobs:
         with:
           name: DeBreath-AU
           path: debreath/build/DeBreath_artefacts/Release/AU/DeBreath-component.zip
+
+      - name: Publish "debreath-latest" release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ZIP=build/DeBreath_artefacts/Release/AU/DeBreath-component.zip
+          gh release delete debreath-latest --yes --cleanup-tag || true
+          gh release create debreath-latest "$ZIP" --target "$GITHUB_SHA" --prerelease \
+            --title "DeBreath (última compilación)" \
+            --notes "Compilación automática de ${GITHUB_SHA::7} (${GITHUB_REF_NAME}). Descarga DeBreath-component.zip."
