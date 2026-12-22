@@ -17,7 +17,7 @@ struct Segment { double start, end; };
 struct Scene
 {
     std::vector<float> audio;
-    std::vector<Segment> voice, breaths, sibilants;
+    std::vector<Segment> voice, breaths, sibilants, fricatives;
 };
 
 inline float dbToGain (float db) { return std::pow (10.0f, db / 20.0f); }
@@ -39,10 +39,11 @@ inline Scene makeScene (double fs, unsigned seed = 1234)
     Scene sc;
     auto add = [&] (double dur) { return (size_t) (dur * fs); };
 
-    // Guion: (tipo, duración). 0 silencio, 1 voz, 2 respiración, 3 sibilante.
+    // Guion: (tipo, duración). 0 silencio, 1 voz, 2 respiración, 3 sibilante,
+    // 4 fricativa suave ("f") pegada al ataque de la nota siguiente.
     const std::vector<std::pair<int, double>> script {
         { 0, 0.40 }, { 2, 0.35 }, { 0, 0.05 }, { 1, 1.00 }, { 0, 0.15 }, { 2, 0.40 }, { 0, 0.08 },
-        { 1, 0.90 }, { 3, 0.09 }, { 0, 0.30 }, { 1, 1.10 }, { 0, 0.20 }, { 2, 0.30 }, { 1, 0.80 }, { 0, 0.40 }
+        { 1, 0.90 }, { 3, 0.09 }, { 0, 0.30 }, { 1, 1.10 }, { 0, 0.20 }, { 2, 0.30 }, { 1, 0.80 }, { 0, 0.30 }, { 4, 0.09 }, { 1, 0.70 }, { 0, 0.40 }
     };
 
     double t = 0.0, phase = 0.0;
@@ -59,6 +60,7 @@ inline Scene makeScene (double fs, unsigned seed = 1234)
         if (kind == 1) sc.voice.push_back (seg);
         if (kind == 2) sc.breaths.push_back (seg);
         if (kind == 3) sc.sibilants.push_back (seg);
+        if (kind == 4) sc.fricatives.push_back (seg);
 
         for (size_t i = 0; i < n; ++i)
         {
@@ -86,6 +88,11 @@ inline Scene makeScene (double fs, unsigned seed = 1234)
             {
                 const float sb = sib2.hp (sib1.hp (gauss (rng)));
                 x += sb * dbToGain (-18.0f) * env;
+            }
+            else if (kind == 4)
+            {
+                const float fr = lp2.lp (lp1.lp (hp2.hp (hp1.hp (gauss (rng)))));
+                x += fr * dbToGain (-26.0f) * (float) std::min (1.0, u / 0.3); // crece hacia la vocal
             }
             sc.audio.push_back (x);
         }

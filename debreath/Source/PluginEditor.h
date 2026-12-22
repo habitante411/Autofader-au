@@ -29,7 +29,7 @@ private:
     void setupKnob (Knob&, const juce::String& paramId, const juce::String& name);
 
     DeBreathProcessor& processor;
-    Knob sensitivity, reduction, release;
+    Knob sensitivity, reduction, fade;
     juce::ToggleButton listen { "Solo respiraciones" };
     std::unique_ptr<ButtonAttachment> listenAttachment;
 

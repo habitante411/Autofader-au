@@ -8,7 +8,7 @@ namespace ParamIDs
 {
     inline constexpr auto sensitivity = "sensitivity";
     inline constexpr auto reduction   = "reduction";
-    inline constexpr auto release     = "release";
+    inline constexpr auto fade        = "fade";
     inline constexpr auto listen      = "listen";
 }
 
@@ -54,7 +54,7 @@ private:
 
     std::atomic<float>* sensitivity = nullptr;
     std::atomic<float>* reduction   = nullptr;
-    std::atomic<float>* release     = nullptr;
+    std::atomic<float>* fade        = nullptr;
     std::atomic<float>* listen      = nullptr;
 
     std::atomic<float> reductionDb { 0.0f };

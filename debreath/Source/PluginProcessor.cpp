@@ -9,7 +9,7 @@ DeBreathProcessor::DeBreathProcessor()
 {
     sensitivity = state.getRawParameterValue (ParamIDs::sensitivity);
     reduction   = state.getRawParameterValue (ParamIDs::reduction);
-    release     = state.getRawParameterValue (ParamIDs::release);
+    fade        = state.getRawParameterValue (ParamIDs::fade);
     listen      = state.getRawParameterValue (ParamIDs::listen);
 }
 
@@ -23,8 +23,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout DeBreathProcessor::createLay
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::reduction, 1 }, "Reduccion",
                                                        NormalisableRange<float> (0.0f, 24.0f, 0.1f), 9.0f,
                                                        AudioParameterFloatAttributes().withLabel ("dB")));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::release, 1 }, "Release",
-                                                       NormalisableRange<float> (10.0f, 200.0f, 1.0f, 0.5f), 40.0f,
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::fade, 1 }, "Suavizado",
+                                                       NormalisableRange<float> (5.0f, 40.0f, 1.0f), 20.0f,
                                                        AudioParameterFloatAttributes().withLabel ("ms")));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::listen, 1 }, "Solo respiraciones", false));
     return layout;
@@ -60,7 +60,7 @@ void DeBreathProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     debreath::Settings s;
     s.sensitivity   = sensitivity->load();
     s.reductionDb   = reduction->load();
-    s.releaseMs     = release->load();
+    s.fadeMs        = fade->load();
     s.listenBreaths = listen->load() > 0.5f;
     engine.setSettings (s);
 

@@ -82,6 +82,43 @@ static void testScene (double fs)
         check (g > -0.5, msg);
     }
 
+    for (const auto& fr : sc.fricatives)
+    {
+        const double g = gainDb (sc.audio, out, latency, fs, fr.start, fr.end);
+        char msg[160];
+        std::snprintf (msg, sizeof msg, "Consonante suave antes del ataque intacta: %.2f dB (esperado > -0,5)", g);
+        check (g > -0.5, msg);
+    }
+    for (size_t i = 0; i < sc.voice.size(); ++i)
+    {
+        const auto& v = sc.voice[i];
+        const double g = gainDb (sc.audio, out, latency, fs, v.start, v.start + 0.05);
+        char msg[160];
+        std::snprintf (msg, sizeof msg, "Ataque de la nota %zu intacto (primeros 50 ms): %.2f dB (esperado > -0,1)", i + 1, g);
+        check (g > -0.1, msg);
+    }
+
+    // Suavidad: la ganancia nunca cambia más de lo que permite un fundido de coseno.
+    {
+        debreath::BreathEngine e;
+        e.prepare (fs, 1);
+        debreath::Settings ss = s;
+        e.setSettings (ss);
+        std::vector<float> buf = sc.audio;
+        float prevMask = 0.0f, maxStep = 0.0f;
+        for (auto& x : buf)
+        {
+            float* p = &x;
+            e.process (&p, 1, 1);
+            maxStep = std::max (maxStep, std::abs (e.getMask() - prevMask));
+            prevMask = e.getMask();
+        }
+        const float allowed = (float) (3.14159265 / 2.0 / (ss.fadeMs * 0.001 * fs)) * 1.05f;
+        char msg[160];
+        std::snprintf (msg, sizeof msg, "Sin saltos de ganancia: paso máximo %.5f (límite %.5f)", maxStep, allowed);
+        check (maxStep <= allowed, msg);
+    }
+
     // Modo escucha: la voz desaparece y la respiración se oye entera.
     s.listenBreaths = true;
     const auto listen = run (sc.audio, fs, s, latency);

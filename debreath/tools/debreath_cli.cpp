@@ -1,7 +1,7 @@
 // Procesa un WAV con el motor, para ajustar el detector con tomas reales sin
 // abrir Logic.
 //
-//   debreath-cli entrada.wav salida.wav [--sens 50] [--red 9] [--release 40] [--listen] [--log detecciones.csv]
+//   debreath-cli entrada.wav salida.wav [--sens 50] [--red 9] [--fade 20] [--listen] [--log detecciones.csv] [--features rasgos.csv]
 //
 // Lee WAV PCM de 16/24/32 bits o float de 32 bits; escribe float de 32 bits.
 // La salida está alineada con la entrada (se descuenta la latencia).
@@ -84,20 +84,21 @@ int main (int argc, char** argv)
 {
     if (argc < 3)
     {
-        std::fprintf (stderr, "Uso: %s entrada.wav salida.wav [--sens 50] [--red 9] [--release 40] [--listen] [--log f.csv]\n", argv[0]);
+        std::fprintf (stderr, "Uso: %s entrada.wav salida.wav [--sens 50] [--red 9] [--fade 20] [--listen] [--log f.csv]\n", argv[0]);
         return 2;
     }
 
     debreath::Settings s;
-    std::string logPath;
+    std::string logPath, featPath;
     for (int i = 3; i < argc; ++i)
     {
         const std::string a = argv[i];
         if (a == "--sens" && i + 1 < argc) s.sensitivity = std::stof (argv[++i]);
         else if (a == "--red" && i + 1 < argc) s.reductionDb = std::stof (argv[++i]);
-        else if (a == "--release" && i + 1 < argc) s.releaseMs = std::stof (argv[++i]);
+        else if (a == "--fade" && i + 1 < argc) s.fadeMs = std::stof (argv[++i]);
         else if (a == "--listen") s.listenBreaths = true;
         else if (a == "--log" && i + 1 < argc) logPath = argv[++i];
+        else if (a == "--features" && i + 1 < argc) featPath = argv[++i];
     }
 
     Wav in;
@@ -118,11 +119,24 @@ int main (int argc, char** argv)
     double breathStart = 0;
     int breaths = 0;
 
+    std::FILE* feat = featPath.empty() ? nullptr : std::fopen (featPath.c_str(), "w");
+    if (feat) std::fprintf (feat, "t_s,nivel_db,voz_db,fondo_db,periodicidad,planitud,sibilancia_db,sonora,candidata\n");
+    long long lastHop = 0;
+
     std::vector<float*> ptrs ((size_t) in.channels);
     for (size_t pos = 0; pos < total; ++pos)
     {
         for (int ch = 0; ch < in.channels; ++ch) ptrs[(size_t) ch] = &out.data[(size_t) ch][pos];
         e.process (ptrs.data(), in.channels, 1);
+
+        if (feat && e.getHopsDone() != lastHop && pos + 1 >= (size_t) e.getFrameSize())
+        {
+            lastHop = e.getHopsDone();
+            const auto& f = e.getLastFeatures();
+            const double centre = ((double) pos + 1 - e.getFrameSize() / 2) / in.rate;
+            std::fprintf (feat, "%.4f,%.1f,%.1f,%.1f,%.3f,%.3f,%.1f,%d,%d\n", centre, f.levelDb, e.getVoiceLevelDb(),
+                          e.getFloorDb(), f.periodicity, f.flatness, f.sibilanceDb, f.voiced ? 1 : 0, f.candidate ? 1 : 0);
+        }
 
         if (pos >= (size_t) latency)
         {
@@ -133,6 +147,7 @@ int main (int argc, char** argv)
         }
     }
     if (log) std::fclose (log);
+    if (feat) std::fclose (feat);
 
     for (auto& ch : out.data) ch.erase (ch.begin(), ch.begin() + latency);
     if (! writeWav (argv[2], out)) { std::fprintf (stderr, "No pude escribir %s\n", argv[2]); return 1; }

@@ -11,7 +11,7 @@ DeBreathEditor::DeBreathEditor (DeBreathProcessor& p)
 {
     setupKnob (sensitivity, ParamIDs::sensitivity, "Sensibilidad");
     setupKnob (reduction,   ParamIDs::reduction,   "Reduccion");
-    setupKnob (release,     ParamIDs::release,     "Release");
+    setupKnob (fade,        ParamIDs::fade,     "Suavizado");
 
     listen.setColour (juce::ToggleButton::tickColourId, amber);
     listen.setColour (juce::ToggleButton::textColourId, text);
@@ -89,7 +89,7 @@ void DeBreathEditor::resized()
     area.removeFromBottom (8);
 
     const int w = area.getWidth() / 3;
-    for (auto* k : { &sensitivity, &reduction, &release })
+    for (auto* k : { &sensitivity, &reduction, &fade })
     {
         auto col = area.removeFromLeft (w);
         k->label.setBounds (col.removeFromTop (20));

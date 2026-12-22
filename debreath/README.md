@@ -10,13 +10,15 @@ El motor (`Source/dsp/BreathEngine.h`, sin JUCE) analiza la voz en tramas de ~21
 - **Sibilancia**: energía por encima de 5 kHz, para no confundir una "s" con una respiración.
 - **Nivel** frente a la voz cantada reciente y al ruido de fondo.
 
-Una respiración se confirma tras 40 ms seguidos de tramas candidatas, y nunca justo detrás del final de una nota (protección de consonantes finales).
-El audio se retrasa ~66 ms (lookahead) para que la atenuación empiece antes de la respiración; Logic compensa ese retardo. No es apto para monitorizar en directo.
+Periodicidad y planitud se suavizan sobre varias tramas, y una vez confirmada la respiración se usa un criterio más permisivo para seguir dentro de ella (histéresis), así no se parte en trozos.
+Una respiración se confirma tras 40 ms de tramas candidatas, nunca justo detrás del final de una nota (consonantes finales) y nunca en los 80 ms anteriores al ataque de una nota (consonantes que abren la sílaba).
+La atenuación entra y sale con fundidos de coseno (control Suavizado, 5–40 ms) que caben dentro de la respiración, así que no toca la voz de alrededor.
+El audio se retrasa ~155 ms (lookahead) para poder ver el final de cada respiración y el siguiente ataque; Logic compensa ese retardo. No es apto para monitorizar en directo.
 
 Internamente la señal se separa en dos componentes con una máscara m(t): voz = x·(1−m) y respiración = x·m.
 
 ## Estado: Fase 1
-- Sensibilidad (0–100 %), Reducción (0–24 dB), Release (10–200 ms), Solo respiraciones.
+- Sensibilidad (0–100 %), Reducción (0–24 dB), Suavizado (5–40 ms), Solo respiraciones.
 - Pendiente: protección de consonantes más fina (Fase 2), room tone (Fase 3), interfaz de la maqueta (Fase 4), ajuste con tomas reales (Fase 5), firma (Fase 6).
 
 ## Instalar en tu Mac

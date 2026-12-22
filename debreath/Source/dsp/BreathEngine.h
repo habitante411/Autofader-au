@@ -6,14 +6,19 @@
 // Cómo trabaja:
 //  1. Analiza la voz (suma mono) en tramas de ~21 ms cada ~5 ms y mide energía,
 //     periodicidad (¿hay nota cantada?), planitud espectral (¿suena a aire?) y
-//     relación de agudos (¿es una "s"?).
+//     relación de agudos (¿es una "s"?). Periodicidad y planitud se suavizan
+//     sobre varias tramas para que un pico suelto no corte una respiración.
 //  2. Una trama es candidata a respiración si es ruidosa, sin tono, claramente
 //     más baja que la voz cantada, por encima del ruido de fondo, no es sibilante
-//     y no está justo detrás del final de una nota (protección de consonantes).
-//  3. Solo se confirma una respiración cuando hay al menos 40 ms seguidos de
-//     tramas candidatas; así las consonantes cortas no se tocan.
-//  4. El audio se retrasa (lookahead) para poder bajar la ganancia justo antes
-//     de que empiece la respiración. El plugin informa a Logic de ese retardo.
+//     y no está justo detrás del final de una nota (consonantes finales).
+//  3. Solo se confirma una respiración tras 40 ms de tramas candidatas (se
+//     toleran huecos de una o dos tramas dentro de la misma respiración).
+//  4. Protección de ataques: nunca se atenúan los 80 ms anteriores al comienzo
+//     de una nota, donde suelen ir las consonantes que abren la sílaba.
+//  5. La atenuación entra y sale con fundidos de coseno que caben DENTRO de la
+//     respiración, así que la voz de alrededor no se toca y no hay saltos.
+//     Para poder ver el final de la respiración y el siguiente ataque, el audio
+//     se retrasa (lookahead); el plugin informa a Logic de ese retardo.
 //
 // La "separación en dos componentes" es una máscara temporal m(t) entre 0 y 1:
 // voz = x * (1 - m), respiración = x * m. La salida normal es
@@ -31,17 +36,17 @@ namespace debreath
 
 struct Settings
 {
-    float sensitivity = 50.0f; // 0..100 %: cuánto se considera respiración
-    float reductionDb = 9.0f;  // 0..24 dB de atenuación de cada respiración
+    float sensitivity = 50.0f;   // 0..100 %: cuánto se considera respiración
+    float reductionDb = 9.0f;    // 0..24 dB de atenuación de cada respiración
     bool  listenBreaths = false; // true: solo suenan las respiraciones detectadas
-    float releaseMs = 40.0f;   // vuelta a ganancia normal tras la respiración
+    float fadeMs = 20.0f;        // 5..40 ms: duración de los fundidos de entrada y salida
 };
 
 struct FrameFeatures
 {
     float levelDb = -120.0f;
-    float periodicity = 0.0f;  // 0 ruido .. 1 tono puro
-    float flatness = 0.0f;     // 0 tonal .. ~0.56 ruido blanco
+    float periodicity = 0.0f;   // 0 ruido .. 1 tono puro (suavizada)
+    float flatness = 0.0f;      // 0 tonal .. ~0.56 ruido blanco (suavizada)
     float sibilanceDb = -60.0f; // energía >5 kHz frente a 200 Hz..5 kHz
     bool  voiced = false;
     bool  candidate = false;
@@ -51,6 +56,9 @@ class BreathEngine
 {
 public:
     static constexpr int maxChannels = 8;
+    static constexpr float maxFadeMs = 40.0f;
+    static constexpr float onsetGuardMs = 80.0f;
+    static constexpr float confirmMs = 40.0f;
 
     void prepare (double sampleRate, int numChannels)
     {
@@ -63,11 +71,14 @@ public:
             frameSize *= 2;
         hop = frameSize / 4;
 
-        confirmHops = (int) std::ceil (0.040 * fs / hop);
-        attackSamples = (int) std::round (0.008 * fs);
+        confirmHops = (int) std::ceil (confirmMs * 0.001 * fs / hop);
+        guardHops   = (int) std::ceil (onsetGuardMs * 0.001 * fs / hop);
+        fadeHops    = (int) std::ceil (maxFadeMs * 0.001 * fs / hop);
+        minRegionHops = std::min (fadeHops, (int) std::ceil (0.030 * fs / hop)); // 30 ms
 
-        // Retardo total: centro de la trama + confirmación + ataque + margen de un salto.
-        delaySamples = frameSize / 2 + confirmHops * hop + attackSamples + hop;
+        // Retardo: centro de la trama + lo que hay que ver por delante de cada muestra
+        // (decisión confirmada, ataque siguiente y final del fundido) + margen.
+        delaySamples = frameSize / 2 + (std::max (confirmHops, guardHops + 1) + fadeHops + 3) * hop;
 
         fft.prepare (frameSize * 2);
         spectrum.assign ((size_t) frameSize * 2, {});
@@ -92,7 +103,8 @@ public:
 
         analysisRing.assign ((size_t) frameSize, 0.0f);
         delayRing.assign ((size_t) channels * (size_t) delaySamples, 0.0f);
-        maskRing.assign (maskRingSize, 0);
+        breathRing.assign (ringSize, 0);
+        voicedRing.assign (ringSize, 0);
 
         reset();
     }
@@ -101,17 +113,27 @@ public:
     {
         std::fill (analysisRing.begin(), analysisRing.end(), 0.0f);
         std::fill (delayRing.begin(), delayRing.end(), 0.0f);
-        std::fill (maskRing.begin(), maskRing.end(), (unsigned char) 0);
+        std::fill (breathRing.begin(), breathRing.end(), (unsigned char) 0);
+        std::fill (voicedRing.begin(), voicedRing.end(), (unsigned char) 0);
         analysisPos = 0;
         delayPos = 0;
         samplesSeen = 0;
         hopCounter = 0;
         hopsDone = 0;
-        candidateRun = 0;
+        runHops = 0;
+        gapHops = 0;
+        runStart = 0;
+        runConfirmed = false;
         hopsSinceVoiced = 1 << 20;
         voiceLevelDb = initialVoiceDb;
         floorDb = 0.0f;
         floorInitialised = false;
+        for (auto& v : periodHistory) v = 0.0f;
+        for (auto& v : flatHistory) v = 0.0f;
+        historyPos = 0;
+        inRegion = false;
+        skipRegion = false;
+        regionStart = 0;
         mask = 0.0f;
         last = {};
     }
@@ -125,9 +147,8 @@ public:
     void process (float* const* data, int numChannels, int numSamples) noexcept
     {
         const int nch = std::min (numChannels, channels);
-        const float reductionGain = dbToGain (-std::clamp (settings.reductionDb, 0.0f, 60.0f));
-        const float attackStep = 1.0f / (float) std::max (1, attackSamples);
-        const float releaseStep = 1.0f / (float) std::max (1.0, settings.releaseMs * 0.001 * fs);
+        const float reductionDb = std::clamp (settings.reductionDb, 0.0f, 60.0f);
+        const double fadeSamples = std::max (1.0, std::clamp ((double) settings.fadeMs, 5.0, (double) maxFadeMs) * 0.001 * fs);
         const int stride = delaySamples; // anillo de D muestras = retardo exacto de D
 
         for (int n = 0; n < numSamples; ++n)
@@ -150,18 +171,12 @@ public:
                 ++hopsDone;
             }
 
-            // 2. Máscara objetivo para la muestra que sale ahora, mirando 'attackSamples' adelante.
-            const long long outIndex = samplesSeen - 1 - delaySamples;
-            const float target = isBreathAt (outIndex + attackSamples) ? 1.0f : 0.0f;
-            if (target > mask) mask = std::min (target, mask + attackStep);
-            else               mask = std::max (target, mask - releaseStep);
+            // 2. Máscara para la muestra que sale ahora.
+            mask = maskFor (samplesSeen - 1 - delaySamples, fadeSamples);
 
-            // 3. Línea de retardo y aplicación de la máscara.
-            const float voiceGain  = 1.0f - mask;
-            const float breathGain = mask;
-            const float outGain = settings.listenBreaths ? breathGain
-                                                         : voiceGain + breathGain * reductionGain;
-
+            // 3. Línea de retardo y ganancia.
+            const float outGain = settings.listenBreaths ? mask
+                                                         : dbToGain (-reductionDb * mask);
             for (int ch = 0; ch < nch; ++ch)
             {
                 float& slot = delayRing[(size_t) (ch * stride + delayPos)];
@@ -180,34 +195,74 @@ public:
     float getMask() const noexcept { return mask; }
     float getGainReductionDb() const noexcept
     {
-        return settings.listenBreaths ? 0.0f : -gainToDb ((1.0f - mask) + mask * dbToGain (-settings.reductionDb));
+        return settings.listenBreaths ? 0.0f : std::clamp (settings.reductionDb, 0.0f, 60.0f) * mask;
     }
     const FrameFeatures& getLastFeatures() const noexcept { return last; }
     float getVoiceLevelDb() const noexcept { return voiceLevelDb; }
     float getFloorDb() const noexcept { return floorDb; }
     int getFrameSize() const noexcept { return frameSize; }
     int getHopSize() const noexcept { return hop; }
+    long long getHopsDone() const noexcept { return hopsDone; }
 
 private:
     static float dbToGain (float db) noexcept { return std::pow (10.0f, db / 20.0f); }
-    static float gainToDb (float g) noexcept { return 20.0f * std::log10 (std::max (g, 1.0e-9f)); }
 
-    // ¿La muestra absoluta 'index' está dentro de una respiración confirmada?
-    bool isBreathAt (long long index) const noexcept
+    // Salto cuya trama está centrada más cerca de la muestra 'index'. La trama
+    // analizada tras el salto h termina en (h+1)*hop - 1, centro (h+1)*hop - N/2.
+    long long hopFor (long long index) const noexcept
     {
-        if (index < 0) return false;
-        // La trama analizada tras el salto h (h empieza en 0) termina en la muestra
-        // (h+1)*hop - 1, así que su centro es (h+1)*hop - frameSize/2.
-        const long long h = (long long) std::llround ((double) (index + frameSize / 2) / hop) - 1;
-        if (h < 0 || h >= hopsDone) return false;
-        if (hopsDone - h > maskRingSize - 1) return false;
-        return maskRing[(size_t) (h % maskRingSize)] != 0;
+        return (long long) std::llround ((double) (index + frameSize / 2) / hop) - 1;
     }
+    long long hopCentre (long long h) const noexcept { return (h + 1) * hop - frameSize / 2; }
+
+    bool known (long long h) const noexcept { return h >= 0 && h < hopsDone && hopsDone - h < ringSize - 1; }
+    bool breathAt (long long h) const noexcept { return known (h) && breathRing[(size_t) (h % ringSize)] != 0; }
+    bool voicedAt (long long h) const noexcept { return known (h) && voicedRing[(size_t) (h % ringSize)] != 0; }
+
+    // Respiración confirmada y sin un ataque de nota en los 80 ms siguientes.
+    bool maskedHop (long long h) const noexcept
+    {
+        if (! breathAt (h)) return false;
+        for (int k = 1; k <= guardHops; ++k) // los 80 ms siguientes
+            if (voicedAt (h + k)) return false;
+        return true;
+    }
+
+    float maskFor (long long index, double fadeSamples) noexcept
+    {
+        if (index < 0) { inRegion = false; return 0.0f; }
+
+        const long long h = hopFor (index);
+        if (! maskedHop (h)) { inRegion = false; return 0.0f; }
+
+        // Distancia al final de la región, mirando hacia delante.
+        long long lastHop = h;
+        int ahead = 0;
+        while (ahead < fadeHops && maskedHop (lastHop + 1)) { ++lastHop; ++ahead; }
+
+        if (! inRegion)
+        {
+            inRegion = true;
+            regionStart = index;
+            // Lo que queda tras la protección de ataques puede ser un resto de pocos
+            // milisegundos: no vale la pena atenuarlo y solo añadiría un bache.
+            skipRegion = ahead < fadeHops && (lastHop - h + 1) < minRegionHops;
+        }
+        if (skipRegion) return 0.0f;
+        const double regionEnd = (double) (hopCentre (lastHop) + hop / 2);
+        const double fromStart = (double) (index - regionStart);
+        const double toEnd = regionEnd - (double) index;
+
+        const double x = std::clamp (std::min (fromStart, toEnd) / fadeSamples, 0.0, 1.0);
+        return (float) (0.5 - 0.5 * std::cos (3.14159265358979323846 * x));
+    }
+
+    void setBreath (long long h, bool on) noexcept { breathRing[(size_t) (h % ringSize)] = on ? 1 : 0; }
 
     void analyseFrame() noexcept
     {
         const long long h = hopsDone;
-        maskRing[(size_t) (h % maskRingSize)] = 0;
+        setBreath (h, false);
 
         // Trama con ventana, rellenada con ceros hasta 2N para autocorrelación lineal.
         double energy = 0.0;
@@ -242,7 +297,7 @@ private:
             else if (k >= sibSplit && k <= sibTop) highBand += p;
         }
         const int bands = hi - lo + 1;
-        f.flatness = bands > 0 ? (float) (std::exp (logSum / bands) / (linSum / bands)) : 0.0f;
+        const float flatness = bands > 0 ? (float) (std::exp (logSum / bands) / (linSum / bands)) : 0.0f;
         f.sibilanceDb = 10.0f * (float) std::log10 ((highBand + 1.0e-20) / (lowBand + 1.0e-20));
 
         // Periodicidad: autocorrelación normalizada = IFFT(|X|^2), corregida por la ventana.
@@ -271,7 +326,17 @@ private:
                     bestR = std::max (bestR, r);
             }
         }
-        f.periodicity = std::clamp (bestR, 0.0f, 1.0f);
+
+        // Suavizado: mediana de 5 tramas para la periodicidad (el ruido da picos
+        // sueltos) y media de 3 para la planitud.
+        periodHistory[historyPos % 5] = std::clamp (bestR, 0.0f, 1.0f);
+        flatHistory[historyPos % 3] = flatness;
+        ++historyPos;
+        float sorted[5];
+        std::copy (std::begin (periodHistory), std::end (periodHistory), sorted);
+        std::nth_element (sorted, sorted + 2, sorted + 5);
+        f.periodicity = sorted[2];
+        f.flatness = (flatHistory[0] + flatHistory[1] + flatHistory[2]) / 3.0f;
 
         // Seguimiento del ruido de fondo: baja rápido, sube despacio (3 dB/s).
         const float hopSeconds = (float) (hop / fs);
@@ -279,24 +344,29 @@ private:
         else if (f.levelDb < floorDb) floorDb = f.levelDb;
         else floorDb += 3.0f * hopSeconds;
 
-        f.voiced = f.periodicity > 0.6f && f.levelDb > floorDb + 10.0f;
+        // Nota cantada: periódica (la periodicidad cruda también, para reaccionar
+        // rápido al ataque) y con nivel de voz, no de ruido de fondo.
+        const float rawP = std::clamp (bestR, 0.0f, 1.0f);
+        f.voiced = std::max (f.periodicity, rawP > 0.85f ? rawP : 0.0f) > 0.7f
+                && f.levelDb > std::max (floorDb + 12.0f, voiceLevelDb - 30.0f);
 
         // Nivel de referencia de la voz cantada: sube al instante, cae 1,5 dB/s, nunca por debajo de -45 dBFS.
         if (f.voiced && f.levelDb > voiceLevelDb) voiceLevelDb = f.levelDb;
         else voiceLevelDb = std::max (-45.0f, voiceLevelDb - 1.5f * hopSeconds);
 
+        voicedRing[(size_t) (h % ringSize)] = f.voiced ? 1 : 0;
         if (f.voiced) hopsSinceVoiced = 0;
         else if (hopsSinceVoiced < (1 << 20)) ++hopsSinceVoiced;
 
         // Umbrales a partir de la sensibilidad.
         const float s = std::clamp (settings.sensitivity, 0.0f, 100.0f) / 100.0f;
-        const float dropDb       = 20.0f - 14.0f * s;   // cuánto más baja que la voz debe estar
-        const float maxPeriod    = 0.35f + 0.30f * s;   // tolerancia a algo de tono
-        const float minFlatness  = 0.10f - 0.07f * s;   // cuánto debe sonar a ruido
-        const float floorMargin  = 6.0f - 3.0f * s;     // por encima del ruido de fondo
-        const float maxSibDb     = 3.0f + 6.0f * s;     // más agudo que esto es una "s"
-        const float protectMs    = 80.0f - 50.0f * s;   // tras el final de una nota
-        const int   protectHops  = (int) std::ceil (protectMs * 0.001f / hopSeconds);
+        const float dropDb      = 20.0f - 14.0f * s;   // cuánto más baja que la voz debe estar
+        const float maxPeriod   = 0.45f + 0.20f * s;   // tolerancia a algo de tono
+        const float minFlatness = 0.035f - 0.025f * s; // cuánto debe sonar a aire
+        const float floorMargin = 6.0f - 3.0f * s;     // por encima del ruido de fondo
+        const float maxSibDb    = 3.0f + 6.0f * s;     // más agudo que esto es una "s"
+        const float protectMs   = 80.0f - 50.0f * s;   // tras el final de una nota
+        const int   protectHops = (int) std::ceil (protectMs * 0.001f / hopSeconds);
 
         f.candidate = ! f.voiced
                    && f.levelDb > -80.0f
@@ -307,28 +377,48 @@ private:
                    && f.sibilanceDb < maxSibDb
                    && hopsSinceVoiced > protectHops;
 
+        // Histéresis: dentro de una respiración ya confirmada basta con que no haya
+        // nota cantada ni "s" y el nivel siga bajo. Así una trama algo más tonal o
+        // más silenciosa no parte la respiración en trozos (bajadas y subidas bruscas).
+        if (runConfirmed && ! f.candidate)
+            f.candidate = ! f.voiced
+                       && f.periodicity < 0.7f
+                       && f.levelDb < voiceLevelDb - dropDb + 6.0f
+                       && f.sibilanceDb < maxSibDb + 3.0f;
+
+        // Regiones: se confirman tras 'confirmHops' tramas candidatas y toleran
+        // huecos de hasta 2 tramas; una nota cantada corta la región en seco.
+        constexpr int maxGap = 2;
         if (f.candidate)
         {
-            ++candidateRun;
-            if (candidateRun == confirmHops)
+            if (runHops == 0) runStart = h;
+            ++runHops;
+            if (runConfirmed)
             {
-                for (int k = 0; k < confirmHops; ++k)
-                    maskRing[(size_t) ((h - k) % maskRingSize)] = 1;
+                for (long long k = h - gapHops; k <= h; ++k) setBreath (k, true); // rellena el hueco
             }
-            else if (candidateRun > confirmHops)
+            else if (runHops >= confirmHops)
             {
-                maskRing[(size_t) (h % maskRingSize)] = 1;
+                runConfirmed = true;
+                for (long long k = runStart; k <= h; ++k) setBreath (k, true);
             }
+            gapHops = 0;
         }
-        else
+        else if (runHops > 0)
         {
-            candidateRun = 0;
+            ++gapHops;
+            if (f.voiced || gapHops > maxGap)
+            {
+                runHops = 0;
+                gapHops = 0;
+                runConfirmed = false;
+            }
         }
 
         last = f;
     }
 
-    static constexpr int maskRingSize = 256;
+    static constexpr int ringSize = 512;
     // Referencia de voz antes de oír la primera nota: alta, para no perder la
     // respiración inicial de la toma.
     static constexpr float initialVoiceDb = -12.0f;
@@ -339,18 +429,25 @@ private:
     double fs = 44100.0;
     int channels = 2;
     int frameSize = 1024, hop = 256;
-    int confirmHops = 8, attackSamples = 384, delaySamples = 0;
+    int confirmHops = 8, guardHops = 8, fadeHops = 8, minRegionHops = 6, delaySamples = 0;
 
     std::vector<float> window, windowAc, analysisRing, delayRing;
     std::vector<std::complex<float>> spectrum;
-    std::vector<unsigned char> maskRing;
+    std::vector<unsigned char> breathRing, voicedRing;
     double windowPower = 1.0;
 
     int analysisPos = 0, delayPos = 0, hopCounter = 0;
     long long samplesSeen = 0, hopsDone = 0;
-    int candidateRun = 0, hopsSinceVoiced = 0;
+    int runHops = 0, gapHops = 0, hopsSinceVoiced = 0;
+    long long runStart = 0;
+    bool runConfirmed = false;
+    float periodHistory[5] {}, flatHistory[3] {};
+    int historyPos = 0;
     float voiceLevelDb = -18.0f, floorDb = 0.0f;
     bool floorInitialised = false;
+
+    bool inRegion = false, skipRegion = false;
+    long long regionStart = 0;
     float mask = 0.0f;
     FrameFeatures last;
 };
