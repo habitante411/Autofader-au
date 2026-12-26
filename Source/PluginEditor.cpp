@@ -372,7 +372,7 @@ void AutoFaderEditor::paint (juce::Graphics& g)
     g.drawText ("AutoFader", h.removeFromLeft (100), juce::Justification::centredLeft);
     g.setColour (colours::dim);
     g.setFont (mono (11.0f));
-    g.drawText ("v0.7", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
+    g.drawText ("v0.7.1", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
 
     const auto latency = mode.getBounds().withX (mode.getRight() + 14).withWidth (120);
     g.setColour (colours::dim);

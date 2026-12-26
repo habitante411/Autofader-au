@@ -1,4 +1,5 @@
 #pragma once
+#include <limits>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -109,6 +110,9 @@ private:
     std::atomic<float>* gain      = nullptr;
     std::atomic<float>* autoGainP = nullptr;
     std::atomic<float>  appliedGain { 0.0f };
+    // Nivel medido por AUTO: se guarda con el proyecto y se restaura al abrirlo.
+    std::atomic<float>  autoLevelNow { std::numeric_limits<float>::quiet_NaN() };
+    std::atomic<float>  autoLevelPending { std::numeric_limits<float>::quiet_NaN() };
     bool                lastAutoGain = true; // hilo de mensajes
     std::atomic<float>* detection = nullptr;
     std::atomic<float>* music     = nullptr;

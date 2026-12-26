@@ -305,6 +305,23 @@ int main()
         check (! e.hasMusic() && std::abs (e.getMusicOffsetDb()) < 0.1f, "sidechain = copia de la pista -> ignorado", e.getMusicOffsetDb());
     }
 
+    {   // Proyecto guardado con AUTO y reabierto en Read: misma ganancia, sin volver a medir.
+        RiderSettings a = s; a.autoGain = true; a.targetDb = -24.0f;
+        RiderEngine w; w.prepare (48000); w.setSettings (a);
+        auto x = voice (-39.0, 8.0, -80.0); run (w, x);
+        const double saved = w.getAutoLevelDb(); const float written = w.getAppliedOffsetDb();
+        RiderSettings r = a; r.readMode = true;
+        RiderEngine e; e.prepare (48000); e.setSettings (r); e.setAutoLevelDb (saved);
+        auto y = voice (-33.0, 4.0, -80.0); run (e, y); // en Read no cambia aunque la voz sea otra
+        check (std::abs (e.getAppliedOffsetDb() - written) < 0.05f, "Read + nivel guardado: misma ganancia AUTO", e.getAppliedOffsetDb() - written);
+    }
+    {   // Read sin nivel guardado (proyecto antiguo): lo mide en vez de quedarse en 0 dB.
+        RiderSettings r = s; r.autoGain = true; r.targetDb = -24.0f; r.readMode = true;
+        RiderEngine e; e.prepare (48000); e.setSettings (r);
+        auto y = voice (-39.0, 6.0, -80.0); run (e, y);
+        check (std::abs (e.getAppliedOffsetDb() - 15.0f) < 1.5f, "Read sin nivel guardado: mide (~ +15 dB)", e.getAppliedOffsetDb());
+    }
+
     std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);
     return failures == 0 ? 0 : 1;
 }

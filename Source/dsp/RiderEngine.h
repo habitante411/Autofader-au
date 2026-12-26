@@ -298,6 +298,17 @@ public:
             if (settings.readMode)
             {
                 gainDb += (1.0 - readCoef) * (static_cast<double> (settings.externalGainDb) - gainDb);
+
+                // En Read la ganancia de AUTO no cambia: usa la guardada con el
+                // proyecto, para que la reproducción y el bounce suenen igual que
+                // al escribir. Si no hay ninguna guardada (proyecto antiguo), la
+                // mide en los primeros segundos de voz y luego la deja fija.
+                if (settings.autoGain && voicedSeconds < autoTauSec && voiced && gateSquare > closeLvl)
+                {
+                    if (meanSquare < 0.0) meanSquare = gateSquare;
+                    meanSquare += (1.0 - detCoef) * (e - meanSquare);
+                    updateAutoLevel (10.0 * std::log10 (meanSquare + 1e-20));
+                }
             }
             else if (voiced && gateSquare > closeLvl
                      && (meanSquare < 0.0 || gateSquare > meanSquare * relRatio || ++relBlocked > relOverride))
@@ -318,13 +329,7 @@ public:
                 // Nivel medio a largo plazo (Auto Gain): media de la voz en dB,
                 // rápida al principio (converge en la primera frase) y de ~6 s
                 // después. Solo cuenta voz; en silencios se queda quieto.
-                {
-                    const double lvl = settings.detection == Detection::Peak ? peakDb : rmsDb;
-                    voicedSeconds += 1.0 / fs;
-                    const double tau = std::clamp (voicedSeconds, 0.25, autoTauSec);
-                    if (autoLevelDb < -900.0) autoLevelDb = lvl;
-                    autoLevelDb += (lvl - autoLevelDb) / (tau * fs);
-                }
+                updateAutoLevel (settings.detection == Detection::Peak ? peakDb : rmsDb);
                 double effDb = settings.detection == Detection::Peak ? peakDb : rmsDb;
                 if (settings.detection == Detection::RmsPeak && peakDb > rmsDb)
                 {
@@ -419,6 +424,17 @@ public:
     // Ganancia que pondría Auto Gain para el Target dado (NaN sin medir).
     double getAutoGainFor (float targetDb) const noexcept { return autoLevelDb > -900.0 ? autoOffsetFor (targetDb) : std::nan (""); }
 
+    // Nivel medio de la voz medido por AUTO (NaN sin medir), para guardarlo
+    // con el proyecto y recuperarlo al abrirlo.
+    double getAutoLevelDb() const noexcept { return autoLevelDb > -900.0 ? autoLevelDb : std::nan (""); }
+    void setAutoLevelDb (double db) noexcept
+    {
+        if (std::isnan (db) || db < -150.0 || db > 20.0) return;
+        autoLevelDb = db;
+        voicedSeconds = autoTauSec; // ya está asentado: sigue despacio
+        if (settings.autoGain) offsetDb = autoOffsetFor (settings.targetDb);
+    }
+
     float getMusicOffsetDb() const noexcept { return static_cast<float> (musicOffsetDb); }
     bool hasMusic() const noexcept { return musicActive; }
 
@@ -438,6 +454,13 @@ private:
                                 : TimeConstants { 200.0, 600.0, 400.0 };
     }
 
+    void updateAutoLevel (double lvl) noexcept
+    {
+        voicedSeconds += 1.0 / fs;
+        const double tau = std::clamp (voicedSeconds, 0.25, autoTauSec);
+        if (autoLevelDb < -900.0) autoLevelDb = lvl;
+        autoLevelDb += (lvl - autoLevelDb) / (tau * fs);
+    }
     double autoOffsetFor (float targetDb) const noexcept { return std::clamp (static_cast<double> (targetDb) - autoLevelDb, -24.0, 24.0); }
     double coef (double ms) const { return std::exp (-1.0 / (0.001 * ms * fs)); }
     static double dbToPower (float db) { return std::pow (10.0, db / 10.0); }

@@ -251,6 +251,8 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     s.readMode       = getAutoMode() == AutoMode::Read;
     s.externalGainDb = riderGain->load();
     engine.setSettings (s);
+    if (const float pend = autoLevelPending.exchange (std::numeric_limits<float>::quiet_NaN()); ! std::isnan (pend))
+        engine.setAutoLevelDb (pend);
 
     // Base musical por sidechain (Logic: menú "Cadena lateral" de la cabecera del plugin).
     if (auto* scBus = getBus (true, 1); scBus != nullptr && scBus->isEnabled())
@@ -263,6 +265,7 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     engine.process (mainBuf.getArrayOfWritePointers(), mainBuf.getNumChannels(), mainBuf.getNumSamples());
     musicOffset.store (engine.getMusicOffsetDb());
     appliedGain.store (engine.getAppliedOffsetDb());
+    autoLevelNow.store ((float) engine.getAutoLevelDb());
     musicActive.store (engine.hasMusic());
 
     faderDb.store (engine.getGainDb());
@@ -330,14 +333,29 @@ juce::AudioProcessorEditor* AutoFaderProcessor::createEditor()
 void AutoFaderProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     if (auto xml = state.copyState().createXml())
+    {
+        // Nivel medido por AUTO: así, al reabrir el proyecto en Read, la voz
+        // tiene la misma ganancia que cuando se escribió la automatización.
+        if (const float lvl = autoLevelNow.load(); ! std::isnan (lvl))
+            xml->setAttribute ("autoLevelDb", (double) lvl);
         copyXmlToBinary (*xml, destData);
+    }
 }
 
 void AutoFaderProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (state.state.getType()))
+        {
+            if (xml->hasAttribute ("autoLevelDb"))
+            {
+                const float lvl = (float) xml->getDoubleAttribute ("autoLevelDb");
+                autoLevelPending.store (lvl);
+                autoLevelNow.store (lvl);
+                xml->removeAttribute ("autoLevelDb");
+            }
             state.replaceState (juce::ValueTree::fromXml (*xml));
+        }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
