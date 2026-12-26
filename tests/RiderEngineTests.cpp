@@ -213,8 +213,19 @@ int main()
             run (e, x); return e.getGainDb();
         };
         const float rms = run2 (Detection::Rms, true), mix = run2 (Detection::RmsPeak, true), clean = run2 (Detection::RmsPeak, false);
-        check (mix < rms - 3.0f, "RMS+Picos baja la frase con picos (vs solo RMS)", rms - mix);
+        check (mix < rms - 1.5f && mix > -0.1f, "RMS+Picos: los picos frenan la subida (sin bajar de 0)", rms - mix);
         check (std::abs (clean - run2 (Detection::Rms, false)) < 0.6f, "  ...y sin picos se comporta como RMS", clean);
+    }
+
+    {   // Freno de picos: una voz fuerte (por encima del Target) baja igual que con RMS.
+        auto loud = [&] (Detection d)
+        {
+            RiderSettings t = s; t.detection = d; RiderEngine e; e.prepare (48000); e.setSettings (t);
+            auto x = voice (-12.0, 4.0); for (size_t i = 0; i < x.size(); i += 4800) x[i] = 0.9f;
+            run (e, x); return e.getGainDb();
+        };
+        const float a = loud (Detection::RmsPeak), b = loud (Detection::Rms);
+        check (a < -5.0f && std::abs (a - b) < 0.05f, "voz fuerte con picos: baja igual que con RMS", a);
     }
 
     std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);

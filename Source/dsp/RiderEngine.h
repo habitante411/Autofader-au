@@ -40,8 +40,9 @@ struct RiderSettings
     // rider solo corrige las variaciones alrededor de 0 dB.
     float gainOffsetDb   = 0.0f;
 
-    // Detección: qué nivel sigue el rider. RmsPeak usa el mayor de RMS y
-    // (pico - 12 dB): una frase con picos muy altos baja aunque su RMS no.
+    // Detección: qué nivel sigue el rider. RmsPeak nivela por RMS (nivel medio)
+    // y usa los picos solo como freno: el rider no sube más de lo que permiten
+    // los picos (pico - 12 dB respecto al Target). Para bajar manda el RMS.
     Detection detection  = Detection::RmsPeak;
 
     // Modo Read: el fader no se calcula, sigue la automatización (externalGainDb).
@@ -240,9 +241,14 @@ public:
 
                 const double rmsDb  = 10.0 * std::log10 (meanSquare + 1e-20);
                 const double peakDb = 20.0 * std::log10 (peakEnv + 1e-10) - crestRefDb;
-                const double effDb  = settings.detection == Detection::Rms  ? rmsDb
-                                    : settings.detection == Detection::Peak ? peakDb
-                                                                            : std::max (rmsDb, peakDb);
+                double effDb = settings.detection == Detection::Peak ? peakDb : rmsDb;
+                if (settings.detection == Detection::RmsPeak && peakDb > rmsDb)
+                {
+                    // Freno de picos: solo recorta la subida, nunca empuja a bajar
+                    // por debajo de lo que pide el RMS.
+                    const double target = static_cast<double> (settings.targetDb) - offsetDb;
+                    if (rmsDb < target) effDb = std::min (target, peakDb);
+                }
 
                 // Aprendizaje (LEARN): energía media de la voz mientras canta y
                 // cuánto suman los picos de media según la detección elegida.
