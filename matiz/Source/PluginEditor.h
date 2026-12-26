@@ -92,7 +92,7 @@ public:
     void select (juce::Array<int>);
     bool sketching = false; std::function<void()> onSketchDone;
     MatizProcessor* compareWith = nullptr;
-    std::vector<matiz::Proposal> ghosts; int ghostHover = -1;
+    std::vector<matiz::Band> ghosts; int ghostHover = -1;
     void copyBands(); void pasteBands(); void deleteSelected();
     juce::Rectangle<float> plotArea() const { return plot; }
 
@@ -136,17 +136,19 @@ public:
 private:
     void refreshPanel(); void rebuildPresets(); void presetChosen (int); void askPresetName(); void viewMenu(); void matchMenu(); void trackMenu(); void message (const juce::String&);
     void forOthers (const std::function<void (int)>&);
-    void layoutUnmask(); juce::String unmaskText() const;
+    void layoutUnmask(); juce::String unmaskText() const; juce::String adaptText() const;
+    void openCard (bool open, bool adapt); bool cardReady() const; int cardCount() const; matiz::Band cardBand (int) const;
 
     MatizEditor& editor;
-    juce::ComboBox presets; juce::TextButton undo, redo, ab, copyAb, tracks, bypass, sketchB, matchB, holeB, viewB, autoB, invertB, on, remove, zone, delta, measureB, relative, below, ext, freeB, applyB, laterB, closeB;
-    ui::Segmented phase, resolution, character, place, mode, react, intensity;
+    juce::ComboBox presets; juce::TextButton undo, redo, ab, copyAb, tracks, bypass, sketchB, matchB, holeB, adaptB, viewB, autoB, invertB, on, remove, zone, delta, measureB, relative, below, ext, freeB, applyB, laterB, closeB;
+    ui::Segmented phase, resolution, character, place, mode, react, intensity, target;
     ui::Knob freq, gain, q, slope, range, attack, release, density, scLow, scHigh, drive, scale, output, balance;
     ui::ShapePicker shape; ui::ThresholdMeter meter;
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
     std::unique_ptr<ButtonAtt> bypassAtt, autoAtt, invertAtt; std::vector<std::unique_ptr<ButtonAtt>> bandAtts;
     juce::Array<juce::File> userFiles; int userSelected = -1, seenPreset = 0, band = -1; bool wasDyn = false, wasSpec = false, wasFree = false, hadBand = true;
-    std::unique_ptr<juce::FileChooser> chooser; juce::String note; int noteTicks = 0; bool holeOpen = false, holeHidden = false; std::vector<bool> chosen; std::array<float, 2> level { -80, -80 }, hold { -80, -80 };
+    std::unique_ptr<juce::FileChooser> chooser; juce::String note; int noteTicks = 0; bool holeOpen = false, holeHidden = false, adaptCard = false; // la tarjeta de abajo sirve para Hacer hueco y para Adaptar
+    std::vector<bool> chosen; std::array<float, 2> level { -80, -80 }, hold { -80, -80 };
     struct Layer : juce::Component { std::function<void (juce::Graphics&)> draw; std::function<void (juce::Point<int>)> click; void paint (juce::Graphics& g) override { draw (g); } void mouseDown (const juce::MouseEvent& e) override { if (click) click (e.getPosition()); } } cardLayer, noteLayer;
     void paintCard (juce::Graphics&);
     juce::Rectangle<int> meterBox, card; std::vector<juce::Rectangle<int>> rows;

@@ -1,6 +1,6 @@
 // Pruebas de dibujar/igualar y del buscador de enmascaramiento.
 // Uso: MatizAssistTests [voz.f32 mono 48 kHz]
-#include "dsp/Assist.h"
+#include "dsp/Adapt.h"
 #include <cstdio>
 #include <memory>
 #include <random>
@@ -74,6 +74,21 @@ int main (int argc, char** argv)
         Buf kick ((size_t) n), bass ((size_t) n); for (int i = 0; i < n; ++i) { const double t = std::fmod (i / SR, 0.5); kick[(size_t) i] = (float) (0.5 * std::exp (-t * 14) * std::sin (2 * kPi * (55 * t + 6 * (1 - std::exp (-t * 40))))); double b = 0; for (int h = 1; h < 8; ++h) b += std::sin (2 * kPi * 61.7 * h * i / SR) / (h * h); bass[(size_t) i] = (float) (0.35 * b); }
         Unmasker u; const auto st = listen (u, bass, kick); check (st == Unmasker::State::ready && u.proposals.front().freq < 140, "bombo contra bajo: propone ceder en los graves (Hz)", u.proposals.empty() ? 0 : u.proposals.front().freq);
         for (auto& p : u.proposals) std::printf ("     %5.0f Hz  Q %.2f  %.1f dB  umbral %.0f  tapada %.0f%% -> %.0f%%\n", p.freq, p.q, p.range, p.threshold, p.maskedBefore, p.maskedAfter);
+    }
+    { // Adaptar: defectos puestos a propósito sobre ruido rosa modulado
+        const auto run = [&] (const Settings& defect, Adapter& ad, double rumble = 0, double burst = 0)
+        {
+            Buf x ((size_t) n); std::mt19937 r (7); std::normal_distribution<float> d (0, 0.1f); double b0 = 0, b1 = 0, b2 = 0; SvfState bs; const auto bc = plainSvf (2 * kPi * 7000 / SR, 2, 1);
+            SvfState hp; const auto hc = plainSvf (2 * kPi * 100 / SR, 0.7, 2), hc2 = hc; SvfState hp2;
+            for (int i = 0; i < n; ++i) { const double w = d (r); b0 = 0.99765 * b0 + w * 0.099; b1 = 0.963 * b1 + w * 0.2965; b2 = 0.57 * b2 + w * 1.0526; const double t = i / SR; double y = hp2.run (hc2, hp.run (hc, b0 + b1 + b2 + w * 0.1848)) * (0.6 + 0.4 * std::sin (t * 9)); y += burst * (std::fmod (t, 0.7) < 0.12 ? 1 : 0) * bs.run (bc, d (r)); y += rumble * std::sin (2 * kPi * 31 * t); x[(size_t) i] = (float) (0.1 * y); }
+            auto e = std::make_unique<Engine>(); e->prepare (SR); e->setSettings (defect); for (int p = 0; p < n; p += 256) { float* io[] = { x.data() + p }; e->process (io, 1, std::min (256, n - p), nullptr, 0); }
+            ad.prepare (SR); for (size_t p = 0; p < x.size(); p += 480) ad.push (x.data() + p, (int) std::min<size_t> (480, x.size() - p)); ad.ask();
+        };
+        { Adapter a; run ({}, a); double worst = 0; for (auto& q : a.advice) std::printf ("     %d %.0f Hz %.1f / %.1f\n", (int) q.why, q.band.freq, q.band.gain, q.band.range); for (auto& q : a.advice) worst = std::max (worst, (double) std::abs (q.band.gain + q.band.range)); check (worst < 1.5, "adaptar: sonido sin defectos, no inventa correcciones (dB)", worst); }
+        { Settings s; s.bands[0].on = true; s.bands[0].freq = 500; s.bands[0].gain = 8; s.bands[0].q = 1.4f; Adapter a; run (s, a); const Advice* f = nullptr; for (auto& q : a.advice) if (std::abs (std::log2 (q.band.freq / 500)) < 0.25) f = &q; check (f != nullptr && f->why == Advice::Why::excess && f->band.gain < -2 && f->band.gain > -8, "adaptar: +8 dB a 500 Hz: lo encuentra y lo baja con una fija", f ? f->band.gain : 0); a.intensity = 0.6f; const float g = f ? f->band.gain : 0; a.analyse(); check (! a.advice.empty() && a.advice.front().band.gain > g, "   Suave baja menos", a.advice.empty() ? 0 : a.advice.front().band.gain); }
+        { Adapter a; run ({}, a, 0, 12); const Advice* f = nullptr; for (auto& q : a.advice) if (std::abs (std::log2 (q.band.freq / 7000)) < 0.35) f = &q; check (f != nullptr && f->why == Advice::Why::jumps && f->band.range < -2, "adaptar: golpes a 7 kHz: los controla con una dinámica", f ? f->band.range : 0); }
+        { Adapter a; run ({}, a, 0.12); check (! a.advice.empty() && a.advice.front().why == Advice::Why::rumble && a.advice.front().band.freq > 31 && a.advice.front().band.freq < 110, "adaptar: zumbido grave por debajo: propone cortar ahí (Hz)", a.advice.empty() ? 0 : a.advice.front().band.freq); }
+        { Adapter a; a.prepare (SR); const Buf z ((size_t) n); a.push (z.data(), n); a.ask(); check (a.getState() == Adapter::State::listening && a.heard() == 0, "adaptar: el silencio no cuenta", a.heard()); }
     }
     std::printf ("%d fallos\n", failures); return failures ? 1 : 0;
 }

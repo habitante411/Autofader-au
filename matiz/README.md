@@ -17,3 +17,8 @@ No incluye formatos inmersivos (más de 2 canales) ni MIDI Learn propio (Logic y
     cmake -B build -DMATIZ_ENGINE_ONLY=ON && cmake --build build && ctest --test-dir build -j4
 
 La CI (`.github/workflows/matiz.yml`) compila en macOS, pasa las pruebas y `auval -strict`, y publica la release `matiz-latest`.
+
+## 1.1
+
+- **Adaptar**: escucha unos 8 segundos de la pista y propone una EQ para ese sonido (corte de lo que hay por debajo, bandas fijas para lo que sobra siempre, dinámicas para lo que salta a ratos). No cambia nada hasta Aplicar. `Source/dsp/Adapt.h`.
+- 48 presets de fábrica por grupos (los 14 de la 1.0 conservan su número). Al elegir uno, los umbrales relativos de sus bandas dinámicas se ajustan a lo que ha sonado en la pista.

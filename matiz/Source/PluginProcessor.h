@@ -2,7 +2,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
-#include "dsp/Assist.h"
+#include "dsp/Adapt.h"
 
 inline juce::String u (const char* t) { return juce::String (juce::CharPointer_UTF8 (t)); }
 
@@ -95,6 +95,12 @@ public:
     matiz::Unmasker unmasker; bool unmaskDone = false;
     void searchAgain() { unmasker.restart(); unmaskDone = false; }
     int  applyProposals (const std::vector<matiz::Proposal>&);
+    // Adaptar: EQ propuesta para lo que suena en esta pista
+    matiz::Adapter adapter;
+    void adapt (bool fromScratch);
+    int  applyAdvice (const std::vector<matiz::Advice>&);
+    int  fitThresholds(); // lleva los umbrales relativos a esta pista; cuántos, o -1 si aún no ha oído bastante
+    juce::String getProgramGroup (int) const;
     bool sidechainOn() const noexcept { return scBus.load(); }
     Spectrum input, post, side; bool frozen = false; float speed = 0.5f;
     enum class Reference { sidechain, file, track };

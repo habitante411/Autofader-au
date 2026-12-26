@@ -145,8 +145,14 @@ namespace
     Band dyn (float hz, float range, float q, float thr, float atk = 10, float rel = 120, Dyn mode = Dyn::dynamic, Shape s = Shape::bell)
     { auto b = mk (s, hz, 0, q); b.dyn = mode; b.range = range; b.threshold = thr; b.relative = true; b.attack = atk; b.release = rel; b.density = 60; return b; }
     constexpr float flat = 0.71f;
-    struct Preset { const char* name; std::vector<Band> bands; };
+    struct Preset { const char* name; std::vector<Band> bands; const char* group = nullptr; };
+    Band cut (float hz, float slope = 18) { return mk (Shape::lowCut, hz, 0, 0.71f, slope); }
+    Band air (float hz, float gain) { return mk (Shape::highShelf, hz, gain, 0.71f); }
+    Band at (Band b, Place p) { b.place = p; return b; }
+    Band hits (float hz, float range, float q, float thr, float rel = 50) { auto b = dyn (hz, range, q, thr, 1, rel); b.react = React::attacks; return b; }
+    Band body (float hz, float range, float q, float thr) { auto b = dyn (hz, range, q, thr, 10, 90); b.react = React::body; return b; }
     // Todos los umbrales son relativos: funcionan igual con la pista alta o baja.
+    // Los nuevos se añaden siempre al final: Logic recuerda los de fábrica por su número.
     const std::vector<Preset>& presets()
     {
         static const std::vector<Preset> p {
@@ -164,12 +170,58 @@ namespace
             { "Caja: ataque sin cola", { mk (Shape::lowCut, 100, 0, flat, 18), [] { auto b = dyn (4000, 4, 0.8f, -20, 1, 50); b.react = React::attacks; return b; }(), [] { auto b = dyn (600, -4, 1, -14, 10, 80); b.react = React::body; return b; }() } },
             { "Mezcla: suave", { dyn (250, -1.5f, 0.6f, -7, 30, 300), dyn (3500, -2, 0.7f, -14, 15, 200), mk (Shape::highShelf, 12000, 1, flat) } },
             { "Mezcla: graves en el centro", { [] { auto b = mk (Shape::lowCut, 110, 0, flat, 12); b.place = Place::side; return b; }() } },
+            // 1.1
+            { "TLM 102: voz cercana", { cut (80), dyn (190, -4, 1.2f, -6, 20, 220), dyn (6600, -5, 1.4f, -19, 2, 70), air (11000, 1.5f) }, "Voz" },
+            { "TLM 102: voz en acústica pequeña", { cut (90), dyn (190, -4, 1.2f, -6, 20, 220), mk (Shape::bell, 420, -2, 1.2f), dyn (3000, -4, 0.8f, 7, 8, 120, Dyn::spectral), dyn (6600, -5, 1.4f, -19, 2, 70) }, "Voz" },
+            { "SM58: voz pegada al micro", { cut (100), dyn (200, -6, 0.9f, -5, 20, 220), mk (Shape::bell, 3500, 2, 0.8f), dyn (6000, -4, 1.4f, -18, 2, 70), air (9000, 3) }, "Voz" },
+            { "SM57: voz", { cut (95), mk (Shape::bell, 400, -2, 1), dyn (4800, -4, 1.3f, -16, 4, 90), air (9000, 4) }, "Voz" },
+            { "Voz: hablada", { cut (75), dyn (160, -4, 0.9f, -6, 20, 220), mk (Shape::bell, 350, -1.5f, 1), mk (Shape::bell, 3000, 1.5f, 0.8f), dyn (6800, -5, 1.4f, -18, 2, 60) }, "Voz" },
+            { "Voz: íntima, sin graves de más", { cut (70, 12), dyn (180, -5, 0.8f, -5, 25, 260), dyn (3200, -3, 1, -14), dyn (7000, -6, 1.3f, -18, 1, 60), air (12000, 2) }, "Voz" },
+            { "Coros: detrás de la principal", { cut (150), mk (Shape::bell, 2500, -2.5f, 0.7f), dyn (7000, -6, 1.2f, -20, 2, 70), air (11000, 1.5f) }, "Voz" },
+
+            { "EM 500 en XY: arpegios", { cut (75, 12), dyn (200, -4, 1.1f, -7, 20, 260), dyn (2800, -3, 0.8f, 13, 10, 150, Dyn::spectral), at (cut (140, 12), Place::side), at (air (7000, 1.5f), Place::side) }, "Guitarra" },
+            { "EM 500 en XY: rasgueo", { cut (95), dyn (210, -5, 1, -6, 15, 180), dyn (3200, -5, 0.8f, 11, 5, 100, Dyn::spectral), at (cut (160, 12), Place::side), at (air (9000, 1), Place::side) }, "Guitarra" },
+            { "EM 500 en XY: acompañar una voz", { cut (110), dyn (220, -5, 0.9f, -7, 20, 220), at (mk (Shape::bell, 2600, -3, 0.6f), Place::mid), at (mk (Shape::highShelf, 5000, 1.5f, flat), Place::side) }, "Guitarra" },
+            { "Guitarra acústica: pastilla o línea", { cut (80, 12), mk (Shape::bell, 1600, -3.5f, 0.9f), dyn (2600, -6, 0.7f, 10, 4, 90, Dyn::spectral), air (9000, 1.5f) }, "Guitarra" },
+            { "SM57: guitarra acústica", { cut (85), dyn (200, -4, 1.1f, -7, 20, 220), mk (Shape::bell, 700, -1.5f, 1), air (8000, 3) }, "Guitarra" },
+            { "Guitarra eléctrica: limpia", { cut (80), dyn (220, -3, 1, -5, 20, 200), dyn (2800, -4, 0.8f, 12, 5, 100, Dyn::spectral), mk (Shape::highShelf, 6000, 1.5f, flat) }, "Guitarra" },
+            { "Guitarra eléctrica: distorsión sin aspereza", { cut (85, 24), dyn (130, -5, 0.9f, -8, 10, 140), dyn (3600, -6, 0.6f, 8, 5, 90, Dyn::spectral), mk (Shape::highCut, 9000, 0, flat, 24) }, "Guitarra" },
+
+            { "Bajo: que se oiga en altavoz pequeño", { mk (Shape::lowCut, 35, 0, flat, 24), dyn (80, -4, 0.9f, -4, 20, 180), mk (Shape::bell, 250, -2, 0.9f), mk (Shape::bell, 900, 3, 0.8f), mk (Shape::bell, 2500, 1.5f, 0.8f) }, "Bajo" },
+            { "Bajo: ruido de dedos y trastes", { mk (Shape::lowCut, 30, 0, flat, 24), dyn (3000, -6, 0.7f, 9, 1, 60, Dyn::spectral), mk (Shape::highShelf, 7000, -3, flat) }, "Bajo" },
+
+            { "Bombo: redondo", { mk (Shape::lowCut, 26, 0, flat, 24), mk (Shape::bell, 55, 2, 1), mk (Shape::bell, 280, -4, 0.9f), mk (Shape::highShelf, 5000, -2, flat) }, "Batería" },
+            { "SM57: caja", { cut (110), mk (Shape::bell, 200, 1.5f, 1.2f), body (650, -4, 1, -12), hits (4500, 4, 0.8f, -20) }, "Batería" },
+            { "Toms: golpe claro", { cut (60), body (350, -5, 0.9f, -8), hits (3800, 4, 0.8f, -24) }, "Batería" },
+            { "Platos: menos filo", { cut (250), dyn (4500, -5, 0.6f, 7, 3, 90, Dyn::spectral), dyn (9000, -3, 0.8f, -4, 3, 100) }, "Batería" },
+            { "Batería completa: pegada", { mk (Shape::bell, 70, 1.5f, 0.9f), body (350, -3, 0.8f, -12), hits (4000, 2.5f, 0.7f, -20), mk (Shape::highShelf, 10000, 1, flat) }, "Batería" },
+
+            { "Piano: sin barro", { cut (35), dyn (260, -4, 0.9f, -6, 25, 260), dyn (2600, -3, 0.8f, 13, 8, 140, Dyn::spectral), air (10000, 1) }, "Teclas y otros" },
+            { "Colchón de sintetizador: dejar sitio", { cut (150, 12), mk (Shape::bell, 400, -2, 0.7f), at (mk (Shape::bell, 2500, -3, 0.6f), Place::mid), at (mk (Shape::highShelf, 6000, 1.5f, flat), Place::side) }, "Teclas y otros" },
+            { "Cuerdas: arco sin aspereza", { cut (90, 12), dyn (3000, -5, 0.6f, 11, 10, 150, Dyn::spectral), air (11000, 1.5f) }, "Teclas y otros" },
+            { "Vientos: brillo sin herir", { cut (90), dyn (2200, -5, 0.7f, 10, 6, 120, Dyn::spectral), dyn (6500, -3, 1, -16, 4, 90) }, "Teclas y otros" },
+
+            { "Retorno de reverb: limpio", { mk (Shape::lowCut, 250, 0, flat, 12), dyn (2500, -3, 0.7f, -9, 15, 250), mk (Shape::highCut, 7500, 0, flat, 12) }, "Efectos" },
+            { "Retorno de eco: detrás", { mk (Shape::lowCut, 200, 0, flat, 18), mk (Shape::bell, 2500, -2, 0.7f), mk (Shape::highCut, 5000, 0, flat, 12) }, "Efectos" },
+            { "Zumbido de red (50 Hz)", { mk (Shape::notch, 50, 0, 12), mk (Shape::notch, 100, 0, 18), mk (Shape::notch, 150, 0, 24), mk (Shape::notch, 200, 0, 30) }, "Efectos" },
+            { "Teléfono", { mk (Shape::lowCut, 350, 0, flat, 36), mk (Shape::bell, 1600, 4, 0.8f), mk (Shape::highCut, 3200, 0, flat, 36) }, "Efectos" },
+
+            { "Grupo de voces", { cut (70, 12), dyn (250, -2.5f, 0.7f, -6, 25, 250), dyn (3200, -2.5f, 0.8f, 9, 10, 150, Dyn::spectral), dyn (7000, -3, 1, -18, 2, 80) }, "Grupos y mezcla" },
+            { "Grupo de guitarras: sitio a la voz", { cut (90), dyn (230, -3, 0.8f, -6, 20, 220), at (mk (Shape::bell, 2800, -2.5f, 0.6f), Place::mid), at (mk (Shape::bell, 3500, 1, 0.7f), Place::side) }, "Grupos y mezcla" },
+            { "Máster: retoque mínimo", { mk (Shape::lowCut, 22, 0, flat, 12), at (cut (100, 12), Place::side), dyn (220, -1.5f, 0.6f, -7, 40, 350), dyn (3200, -1.5f, 0.6f, 12, 20, 250, Dyn::spectral), mk (Shape::highShelf, 12000, 0.8f, flat) }, "Grupos y mezcla" },
+            { "Máster: graves firmes", { mk (Shape::lowCut, 25, 0, flat, 18), dyn (70, -2.5f, 0.7f, -4, 30, 200, Dyn::dynamic, Shape::lowShelf), at (cut (120, 12), Place::side) }, "Grupos y mezcla" },
+            { "Máster: más ancho arriba", { at (cut (120, 12), Place::side), at (mk (Shape::highShelf, 6000, 1.5f, flat), Place::side), dyn (8000, -2, 0.7f, -16, 5, 120) }, "Grupos y mezcla" },
         };
         return p;
     }
 }
 int MatizProcessor::getNumPrograms() { return (int) presets().size(); }
 const juce::String MatizProcessor::getProgramName (int i) { return juce::isPositiveAndBelow (i, getNumPrograms()) ? u (presets()[(size_t) i].name) : juce::String(); }
+juce::String MatizProcessor::getProgramGroup (int i) const
+{
+    static const char* first[] = { "", "Voz", "Voz", "Voz", "Voz", "Voz", "Voz", "Guitarra", "Guitarra", "Bajo", "Batería", "Batería", "Grupos y mezcla", "Grupos y mezcla" };
+    if (! juce::isPositiveAndBelow (i, (int) presets().size())) return {}; const auto* g = presets()[(size_t) i].group; return u (g != nullptr ? g : first[i]);
+}
 void MatizProcessor::setCurrentProgram (int i)
 {
     if (! juce::isPositiveAndBelow (i, getNumPrograms())) return;
@@ -334,7 +386,7 @@ void MatizProcessor::pullAnalyser()
         fftSize = rate > 100000 ? 32768 : rate > 50000 ? 16384 : 8192; fft.prepare (fftSize); win.resize ((size_t) fftSize);
         for (int i = 0; i < fftSize; ++i) win[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * ((float) i + 0.5f) / (float) fftSize);
         for (auto& r : ring) r.assign ((size_t) fftSize, 0); fr.assign ((size_t) (fftSize / 2 + 1), 0); fi = fr; ft.assign ((size_t) fftSize, 0);
-        if (rate != unmaskRate) { unmasker.prepare (rate); unmaskRate = rate; } // parar y arrancar no borra lo ya escuchado
+        if (rate != unmaskRate) { unmasker.prepare (rate); adapter.prepare (rate); unmaskRate = rate; } // parar y arrancar no borra lo ya escuchado
     }
     const int n = fifo.getNumReady(); if (n == 0) return;
     for (auto& s : scratch) s.resize ((size_t) n);
@@ -346,6 +398,7 @@ void MatizProcessor::pullAnalyser()
         const int m = juce::jmin (n, fftSize); auto& r = ring[k];
         std::memmove (r.data(), r.data() + m, sizeof (float) * (size_t) (fftSize - m)); std::memcpy (r.data() + fftSize - m, scratch[k].data() + n - m, sizeof (float) * (size_t) m);
     }
+    adapter.push (scratch[0].data(), n);
     if (scBus.load() && ! unmaskDone) unmasker.push (scratch[1].data(), scratch[2].data(), n, scratch[0].data());
     if (frozen) return;
     const double dt = n / rate; measure (input, ring[0], dt); measure (post, ring[1], dt); if (scBus.load()) measure (side, ring[2], dt);
@@ -417,6 +470,30 @@ int MatizProcessor::applyProposals (const std::vector<Proposal>& list)
         if (addBand (b) >= 0) ++made;
     }
     unmaskDone = true; return made;
+}
+
+void MatizProcessor::adapt (bool fromScratch)
+{
+    adapter.existing.clear(); for (int b = 0; b < kBands; ++b) if (const auto x = readBand (b); x.on) adapter.existing.push_back (x);
+    if (fromScratch) adapter.again(); else adapter.ask();
+}
+
+int MatizProcessor::applyAdvice (const std::vector<Advice>& list)
+{
+    int made = 0; for (const auto& a : list) if (addBand (a.band) >= 0) ++made;
+    adapter.stop(); return made;
+}
+
+int MatizProcessor::fitThresholds()
+{
+    int done = 0;
+    for (int b = 0; b < kBands; ++b)
+    {
+        const auto x = readBand (b); if (! x.isDynamic() || x.dyn != Dyn::dynamic || ! x.relative || x.below || x.external || x.freeSc || x.range > 0 || x.react != React::all) continue;
+        float t = 0; if (! adapter.threshold (x, t)) return -1;
+        setBand (b, fThresh, t); ++done;
+    }
+    return done;
 }
 
 //============================================================================== Guardar con el proyecto

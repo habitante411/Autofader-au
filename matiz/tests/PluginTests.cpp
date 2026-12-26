@@ -61,6 +61,26 @@ int main (int argc, char** argv)
             for (int k = 0; k < kBands; ++k) if (a->readBand (k).isDynamic()) std::printf ("     preset %d banda %d (%s): actúa de media al %.0f %%, nivel habitual %.0f, umbral %.0f\n", i, k + 1, hzText (a->getBand (k, fHz)).toRawUTF8(), 100 * acc[k] / n, a->getEngine().uiTypical[(size_t) k].load(), a->getBand (k, fThresh)); }
     }
 
+    { // Todos los presets, ajustados a la pista: las bandas dinámicas trabajan, pero no siempre
+        auto a = make(); check (a->getNumPrograms() == 48 && a->getProgramName (13) == "Mezcla: graves en el centro", "presets de fábrica; los de 1.0 conservan su número", a->getNumPrograms()); render (*a, in, 512, false, nullptr, true); double lo = 1, hi = 0; int silent = 0, loud = 0;
+        for (int i = 1; i < a->getNumPrograms(); ++i)
+        {
+            a->setCurrentProgram (i); const int fit = a->fitThresholds(); check (fit >= 0 && a->getProgramGroup (i).isNotEmpty(), a->getProgramName (i).toRawUTF8(), fit); juce::MidiBuffer m; double acc[kBands] {}, top = 0; int n = 0; a->reset();
+            for (int p = 0; p + 512 < 48000 * 6; p += 512) { Audio b (juce::jmax (2, a->getTotalNumInputChannels()), 512); b.clear(); for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, in, 0, p, 512); a->processBlock (b, m); top = juce::jmax (top, (double) b.getMagnitude (0, 512)); ++n; for (int k = 0; k < kBands; ++k) if (a->readBand (k).isDynamic()) acc[k] += std::abs (a->getEngine().uiDyn[(size_t) k].load() / a->getBand (k, fRange)); }
+            for (int k = 0; k < kBands; ++k) if (const auto x = a->readBand (k); x.isDynamic() && x.dyn == Dyn::spectral) std::printf ("     espectral a %.0f Hz (umbral %.0f, %.0f dB): de media al %.0f %%\n", x.freq, x.threshold, x.range, 100 * acc[k] / n);
+            if (top < 1e-4) ++silent; if (top > 2) ++loud; for (int k = 0; k < kBands; ++k) if (const auto x = a->readBand (k); fit > 0 && x.isDynamic() && x.dyn == Dyn::dynamic && x.range < 0 && x.react == React::all) { const double w = acc[k] / n; lo = juce::jmin (lo, w); hi = juce::jmax (hi, w); }
+        }
+        check (silent + loud == 0, "ningún preset calla la pista ni la dispara"); check (lo > 0.1, "   la banda dinámica que menos trabaja (de 1)", lo); check (hi < 0.75, "   la que más", hi);
+        auto q = make(); q->setCurrentProgram (1); check (q->fitThresholds() == -1 && q->getBand (1, fThresh) == -4, "sin haber oído nada: umbrales de fábrica", q->getBand (1, fThresh));
+    }
+    { // Adaptar: propone, no toca nada hasta aplicar, y no vuelve a proponer lo mismo
+        auto a = make(); std::unique_ptr<MatizEditor> e (dynamic_cast<MatizEditor*> (a->createEditor())); a->adapt (false); check (a->adapter.getState() == Adapter::State::listening, "adaptar: espera a oír la pista"); const auto out = render (*a, in, 512, false, nullptr, true); double d = 0; for (int i = 0; i < in.getNumSamples(); ++i) d = juce::jmax (d, (double) std::abs (out.getSample (0, i) - in.getSample (0, i)));
+        check (a->adapter.getState() == Adapter::State::ready, "adaptar: propuestas", (double) a->adapter.advice.size()); check (d == 0, "   ...sin tocar el sonido hasta aplicar", d);
+        for (auto* b : e->view->getChildren()) if (auto* t = dynamic_cast<juce::TextButton*> (b); t != nullptr && t->getButtonText() == "Adaptar") t->onClick(); shot (*e, dir, "adaptar"); a->adapter.target = Adapter::Target::voice; a->adapter.analyse(); shot (*e, dir, "adaptar-voz");
+        const int n = (int) a->adapter.advice.size(); for (auto* b : e->view->getChildren()) if (auto* t = dynamic_cast<juce::TextButton*> (b); t != nullptr && t->getButtonText() == "Aplicar") t->onClick(); int on = 0; for (int b = 0; b < kBands; ++b) on += a->getBand (b, fOn) > 0.5f; check (on == n && n > 0, "   aplicar añade justo esas bandas", on); shot (*e, dir, "adaptada");
+        a->tick(); const auto had = a->currentSettings().bands; a->adapt (false); int again = 0; for (auto& q : a->adapter.advice) for (auto& x : had) if (x.on && x.shape == q.band.shape && std::abs (std::log2 (x.freq / q.band.freq)) < 0.5) ++again; check (again == 0, "   al repetir no propone otra vez lo mismo", again); a->adapter.stop(); a->undo(); on = 0; for (int b = 0; b < kBands; ++b) on += a->getBand (b, fOn) > 0.5f; check (on == 0, "   un solo Deshacer lo quita todo", on);
+    }
+
     { // Ratón sobre la gráfica: crear, arrastrar, varias a la vez, agarrar un pico, dibujar
         auto a = make(); a->setCurrentProgram (0); render (*a, in, 512, false, nullptr, true); std::unique_ptr<MatizEditor> e (dynamic_cast<MatizEditor*> (a->createEditor())); auto& g = e->view->graph; const auto pl = g.plotArea(); const auto src = juce::Desktop::getInstance().getMainMouseSource(); const auto left = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier);
         const auto ev = [&] (juce::Point<float> p, juce::Point<float> down, juce::ModifierKeys m, bool moved) { return juce::MouseEvent (src, p, m, 0, 0, 0, 0, 0, &g, &g, juce::Time::getCurrentTime(), down, juce::Time::getCurrentTime(), 1, moved); };
