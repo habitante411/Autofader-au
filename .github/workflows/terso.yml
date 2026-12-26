@@ -1,0 +1,57 @@
+name: Build Terso AU (macOS)
+
+on:
+  push:
+    paths:
+      - 'terso/**'
+      - '.github/workflows/terso.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: terso-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: terso
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (universal arm64 + x86_64)
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Engine and plugin tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Validate with auval
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R build/Terso_artefacts/Release/AU/Terso.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -strict -v aufx Trso Mnul
+
+      - name: Package
+        run: |
+          cd build/Terso_artefacts/Release/AU
+          ditto -c -k --keepParent Terso.component Terso-component.zip
+
+      - name: Publish "terso-latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ZIP=build/Terso_artefacts/Release/AU/Terso-component.zip
+          gh release delete terso-latest --yes --cleanup-tag || true
+          gh release create terso-latest "$ZIP" --target "$GITHUB_SHA" --prerelease \
+            --title "Terso (última compilación)" \
+            --notes "Compilación automática de ${GITHUB_SHA::7} (${GITHUB_REF_NAME})."
