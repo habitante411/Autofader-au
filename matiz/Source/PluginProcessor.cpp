@@ -88,16 +88,24 @@ juce::AudioProcessorValueTreeState::ParameterLayout MatizProcessor::createLayout
             .withStringFromValueFunction ([] (float v, int) { return hzText (v); }).withValueFromStringFunction ([] (const String& t) { return (float) parseHz (t); })));
     };
     const auto logRange = [] (float lo, float hi) { return NormalisableRange<float> (lo, hi, [] (float a, float b, float t) { return a * std::pow (b / a, t); }, [] (float a, float b, float v) { return std::log (v / a) / std::log (b / a); }, [] (float a, float b, float v) { return jlimit (a, b, v); }); };
+    // Rango lineal cuyos pasos caen en el número exacto (0 dB es 0, no -0.0000007) sea cual sea el redondeo del procesador.
+    const auto steps = [] (float lo, float hi, double step)
+    {
+        const double perUnit = std::round (1.0 / step);
+        NormalisableRange<float> r (lo, hi, [] (float a, float b, float t) { return a + (b - a) * t; }, [] (float a, float b, float v) { return (v - a) / (b - a); },
+                                    [perUnit] (float a, float b, float v) { return jlimit (a, b, (float) (std::round ((double) v * perUnit) / perUnit)); });
+        r.interval = (float) step; return r;
+    };
     const auto choice = [&layout] (const String& id, const String& name, StringArray items, int def, bool automatable = true) { layout.add (std::make_unique<AudioParameterChoice> (ParameterID { id, 1 }, name, items, def, AudioParameterChoiceAttributes().withAutomatable (automatable))); };
     const auto toggle = [&layout] (const String& id, const String& name, bool def = false) { layout.add (std::make_unique<AudioParameterBool> (ParameterID { id, 1 }, name, def)); };
 
     choice (ParamIDs::phase, "Fase", { "Latencia cero", "Natural", "Lineal" }, 0, false);
     choice (ParamIDs::resolution, u ("Resolución lineal"), { "Baja", "Media", "Alta", u ("Máxima") }, 1, false);
     choice (ParamIDs::character, u ("Carácter"), { "Limpio", "Sutil", u ("Cálido") }, 0);
-    add (ParamIDs::drive, "Empuje", { 0, 24, 0.1f }, 6, "dB", 1);
-    add (ParamIDs::scale, "Escala", { 0, 200, 0.1f }, 100, "%", 0);
-    add (ParamIDs::output, "Salida", { -24, 24, 0.01f }, 0, "dB", 1);
-    add (ParamIDs::balance, "Balance", { -100, 100, 1 }, 0, "%", 0);
+    add (ParamIDs::drive, "Empuje", steps (0, 24, 0.1), 6, "dB", 1);
+    add (ParamIDs::scale, "Escala", steps (0, 200, 0.1), 100, "%", 0);
+    add (ParamIDs::output, "Salida", steps (-24, 24, 0.01), 0, "dB", 1);
+    add (ParamIDs::balance, "Balance", steps (-100, 100, 1), 0, "%", 0);
     toggle (ParamIDs::autoGain, "Autoganancia"); toggle (ParamIDs::invert, "Invertir fase"); toggle (ParamIDs::qLink, u ("Q analógico")); toggle (ParamIDs::bypass, "Bypass");
 
     for (int b = 0; b < kBands; ++b)
@@ -107,15 +115,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout MatizProcessor::createLayout
         toggle (id (fOn), nm ("activa"));
         choice (id (fShape), nm ("forma"), { "Campana", "Estante graves", "Estante agudos", "Corte de graves", "Corte de agudos", "Muesca", "Paso banda", u ("Estante inclinado"), u ("Inclinación"), "Pasa todo" }, 0);
         addHz (id (fHz), nm ("frecuencia"), 10, 30000, 1000);
-        add (id (fGain), nm ("ganancia"), { -30, 30, 0.01f }, 0, "dB", 2);
+        add (id (fGain), nm ("ganancia"), steps (-30, 30, 0.01), 0, "dB", 2);
         add (id (fQ), nm ("Q"), logRange (0.05f, 40), 1, "", 2);
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id (fSlope), 1 }, nm ("pendiente"), NormalisableRange<float> (6, 97, 0.1f), 12.0f, AudioParameterFloatAttributes()
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id (fSlope), 1 }, nm ("pendiente"), steps (6, 97, 0.1), 12.0f, AudioParameterFloatAttributes()
             .withStringFromValueFunction ([] (float v, int) { return v >= kWallSlope ? String ("Muro") : String (v, std::abs (v - std::round (v)) < 0.05f ? 0 : 1) + " dB/oct"; })
             .withValueFromStringFunction ([] (const String& t) { return t.trim().startsWithIgnoreCase ("m") ? 97.0f : t.replaceCharacter (',', '.').getFloatValue(); })));
         choice (id (fPlace), nm ("canal"), { u ("Estéreo"), "Izquierda", "Derecha", "Medio", "Lados" }, 0);
         choice (id (fDyn), nm ("modo"), { "Fija", u ("Dinámica"), "Espectral" }, 0);
-        add (id (fRange), nm ("movimiento"), { -30, 30, 0.1f }, 0, "dB", 1);
-        add (id (fThresh), nm ("umbral"), { -80, 20, 0.1f }, -30, "dB", 1);
+        add (id (fRange), nm ("movimiento"), steps (-30, 30, 0.1), 0, "dB", 1);
+        add (id (fThresh), nm ("umbral"), steps (-80, 20, 0.1), -30, "dB", 1);
         add (id (fAttack), nm ("ataque"), logRange (0.5f, 500), 15, "ms", 1);
         add (id (fRelease), nm ("recuperación"), logRange (5, 3000), 150, "ms", 0);
         toggle (id (fRelative), nm ("umbral relativo"));
@@ -125,7 +133,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MatizProcessor::createLayout
         toggle (id (fFree), nm ("detector libre"));
         addHz (id (fScLow), nm ("detector desde"), 20, 20000, 200);
         addHz (id (fScHigh), nm ("detector hasta"), 20, 20000, 5000);
-        add (id (fDensity), nm ("detalle"), { 0, 100, 0.1f }, 60, "%", 0);
+        add (id (fDensity), nm ("detalle"), steps (0, 100, 0.1), 60, "%", 0);
     }
     return layout;
 }
