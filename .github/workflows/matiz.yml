@@ -1,0 +1,57 @@
+name: Build Matiz AU (macOS)
+
+on:
+  push:
+    paths:
+      - 'matiz/**'
+      - '.github/workflows/matiz.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: matiz-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: matiz
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (universal arm64 + x86_64)
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Engine and plugin tests
+        run: ctest --test-dir build -C Release -j3 --output-on-failure
+
+      - name: Validate with auval
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R build/Matiz_artefacts/Release/AU/Matiz.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -strict -v aufx Mtiz Mnul
+
+      - name: Package
+        run: |
+          cd build/Matiz_artefacts/Release/AU
+          ditto -c -k --keepParent Matiz.component Matiz-component.zip
+
+      - name: Publish "matiz-latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ZIP=build/Matiz_artefacts/Release/AU/Matiz-component.zip
+          gh release delete matiz-latest --yes --cleanup-tag || true
+          gh release create matiz-latest "$ZIP" --target "$GITHUB_SHA" --prerelease \
+            --title "Matiz (última compilación)" \
+            --notes "Compilación automática de ${GITHUB_SHA::7} (${GITHUB_REF_NAME})."

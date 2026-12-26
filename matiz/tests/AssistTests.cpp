@@ -1,0 +1,79 @@
+// Pruebas de dibujar/igualar y del buscador de enmascaramiento.
+// Uso: MatizAssistTests [voz.f32 mono 48 kHz]
+#include "dsp/Assist.h"
+#include <cstdio>
+#include <memory>
+#include <random>
+using namespace matiz;
+static int failures = 0;
+static void check (bool ok, const char* what, double v) { std::printf ("%s  %-86s %.4g\n", ok ? "ok   " : "FALLO", what, v); if (! ok) ++failures; }
+using Buf = std::vector<float>;
+constexpr double SR = 48000;
+
+static Buf guitar (int n, int seed) // cuerdas pulsadas: acordes con armónicos y caída
+{
+    Buf x ((size_t) n); std::mt19937 r ((unsigned) seed); const double chords[4][5] = { { 82.4, 123.5, 164.8, 207.7, 329.6 }, { 110, 164.8, 220, 277.2, 440 }, { 98, 146.8, 196, 246.9, 392 }, { 146.8, 220, 293.7, 370, 587 } };
+    for (int hit = 0; hit * 12000 < n; ++hit) for (int s = 0; s < 5; ++s) for (int h = 1; h < 30; ++h)
+    {
+        const double f = chords[(hit / 4) % 4][s] * h * (1 + 0.00005 * h * h); if (f > 9000) break; const double a = 0.05 / std::pow (h, 0.75) * (0.8 + 0.4 * (r() % 100) / 100.0), ph = r() % 628 / 100.0; const int at = hit * 12000 + s * 120;
+        for (int i = at; i < std::min (n, at + 30000); ++i) x[(size_t) i] += (float) (a * std::exp (-(i - at) / (SR * 0.35 / std::sqrt (h))) * std::sin (2 * kPi * f * (i - at) / SR + ph));
+    }
+    return x;
+}
+static Buf voice (int n) // fuente glotal con formantes y pausas
+{
+    Buf x ((size_t) n); double ph = 0; SvfState s[5]; const double F[5] = { 600, 1200, 2700, 3400, 4500 }, G[5] = { 1, 0.6, 0.45, 0.35, 0.2 };
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = i / SR, f = 190 * (1 + 0.02 * std::sin (2 * kPi * 5.5 * t)) * (1 + 0.2 * std::sin (t * 1.3)); ph += f / SR; ph -= std::floor (ph);
+        const double src = ph < 0.02 ? 1 : -0.02, on = std::fmod (t, 3.0) < 2.2 ? 1 : 0; double y = 0; for (int k = 0; k < 5; ++k) y += G[k] * s[k].run (plainSvf (2 * kPi * F[k] * (1 + 0.15 * std::sin (t * (2 + k))) / SR, 6, 1), src * on);
+        x[(size_t) i] = (float) (0.5 * y);
+    }
+    return x;
+}
+static double rms (const Buf& x) { double s = 0; for (float v : x) s += v * v; return std::sqrt (s / (double) x.size()); }
+static void setRms (Buf& x, double db) { const double g = std::pow (10, db / 20) / rms (x); for (auto& v : x) v *= (float) g; }
+static Unmasker::State listen (Unmasker& u, const Buf& own, const Buf& sc) { u.prepare (SR); for (size_t p = 0; p + 480 <= own.size(); p += 480) u.push (own.data() + p, sc.data() + p, 480); return u.getState(); }
+
+int main (int argc, char** argv)
+{
+    { // Ajuste de curvas: recupera un EQ hecho a mano
+        std::array<float, kGrid> t {}; Band b[3]; b[0].shape = Shape::lowShelf; b[0].freq = 150; b[0].gain = 4; b[0].q = 0.7f; b[1].freq = 500; b[1].gain = -5; b[1].q = 1.4f; b[2].freq = 4000; b[2].gain = 3; b[2].q = 1;
+        for (int i = 0; i < kGrid; ++i) for (auto& x : b) t[(size_t) i] += (float) Engine::bandDb (x, gridHz (i));
+        const auto f = fitCurve (t, 8); double e = 0; for (int i = 0; i < kGrid; ++i) { double y = 0; for (auto& x : f) { Band k; k.shape = x.shape; k.freq = x.freq; k.gain = x.gain; k.q = x.q; y += Engine::bandDb (k, gridHz (i)); } e = std::max (e, std::abs (y - t[(size_t) i])); }
+        check (e < 0.5, "dibujar: error máximo de la curva ajustada (dB)", e); check (f.size() <= 5, "   ...con pocas bandas", (double) f.size());
+        t.fill (0); check (fitCurve (t, 8).empty(), "curva plana: ninguna banda", 0);
+        for (int i = 0; i < kGrid; ++i) t[(size_t) i] = (float) (3 * std::sin (i * 0.12) + (i > 70 ? (i - 70) * -0.25 : 0)); const auto g = fitCurve (t, 8); e = 0; for (int i = 0; i < kGrid; ++i) { double y = 0; for (auto& x : g) { Band k; k.shape = x.shape; k.freq = x.freq; k.gain = x.gain; k.q = x.q; y += Engine::bandDb (k, gridHz (i)); } e += std::pow (y - t[(size_t) i], 2); } check (std::sqrt (e / kGrid) < 0.6, "curva a mano alzada: error medio (dB)", std::sqrt (e / kGrid));
+        std::array<float, kGrid> own, ref; for (int i = 0; i < kGrid; ++i) { own[(size_t) i] = (float) (-20 - i * 0.3); ref[(size_t) i] = own[(size_t) i] - 14 + (float) Engine::bandDb (b[2], gridHz (i)); } const auto m = matchTarget (own, ref, 0.2f, 12); double d = 0; for (int i = 8; i < kGrid - 8; ++i) d = std::max (d, std::abs (m[(size_t) i] - Engine::bandDb (b[2], gridHz (i)) - (m[20] - Engine::bandDb (b[2], gridHz (20))))); check (d < 0.6, "igualar: ignora la diferencia de volumen y saca la de tono", d);
+    }
+    const int n = 48000 * 14; auto gt = guitar (n, 1), vo = voice (n);
+    std::vector<std::pair<const char*, Buf>> voices { { "voz sintética", vo } };
+    if (argc > 1) if (auto* f = std::fopen (argv[1], "rb")) { Buf r ((size_t) n); std::fseek (f, 48000 * 4 * 2, SEEK_SET); if (std::fread (r.data(), 4, r.size(), f) > 48000) voices.push_back ({ "voz real", r }); std::fclose (f); }
+    for (auto& [name, v] : voices)
+    {
+        setRms (gt, -20); setRms (v, -24); char t[120]; auto up = std::make_unique<Unmasker>(); auto& u = *up; const auto st = listen (u, gt, v);
+        std::printf ("  -- %s contra guitarra\n", name); for (auto& p : u.proposals) std::printf ("     %5.0f Hz  Q %.2f  %.1f dB  umbral %.0f  tapada %.0f%% -> %.0f%%\n", p.freq, p.q, p.range, p.threshold, p.maskedBefore, p.maskedAfter);
+        std::snprintf (t, 120, "%s: encuentra dónde la tapa la guitarra (propuestas)", name); check (st == Unmasker::State::ready && u.proposals.size() <= 4, t, (double) u.proposals.size());
+        double b = 0, a = 0; for (auto& p : u.proposals) { b += p.maskedBefore; a += p.maskedAfter; } std::snprintf (t, 120, "%s: el tiempo tapado baja a esta fracción", name); check (a < b * 0.75, t, a / b);
+        // Se aplica de verdad con el motor y se mide el audio
+        Settings s; int i = 0; for (auto& p : u.proposals) { auto& x = s.bands[(size_t) i++]; x.on = true; x.freq = p.freq; x.q = p.q; x.dyn = Dyn::dynamic; x.range = p.range; x.threshold = p.threshold; x.external = true; x.attack = 15; x.release = 180; }
+        auto e = std::make_unique<Engine>(); e->prepare (SR); Buf o = gt, silent ((size_t) n), o2 = gt; for (int p = 0; p < n; p += 256) { const int m = std::min (256, n - p); float* io[] = { o.data() + p }; const float* sc[] = { v.data() + p }; e->setSettings (s); e->process (io, 1, m, sc, 1); }
+        auto e2 = std::make_unique<Engine>(); e2->prepare (SR); for (int p = 0; p < n; p += 256) { const int m = std::min (256, n - p); float* io[] = { o2.data() + p }; const float* sc[] = { silent.data() + p }; e2->setSettings (s); e2->process (io, 1, m, sc, 1); }
+        double dq = 0; for (int k = 0; k < n; ++k) dq = std::max (dq, (double) std::abs (o2[(size_t) k] - gt[(size_t) k])); std::snprintf (t, 120, "%s callada: la guitarra queda intacta", name); check (dq < 1e-5, t, dq);
+        const double loss = 20 * std::log10 (rms (o) / rms (gt)); std::snprintf (t, 120, "%s sonando: lo que pierde la guitarra en total (dB)", name); check (loss < -0.2 && loss > -3.5, t, loss);
+        Unmasker w; w.intensity = 1; listen (w, o, v); double left = 0; for (auto& p : u.proposals) for (auto& q : w.proposals) if (std::abs (std::log2 (p.freq / q.freq)) < 0.3) left += q.maskedBefore; std::snprintf (t, 120, "%s: tras aplicarlo, lo que sigue tapado frente a antes", name); check (left < b * 0.8, t, left / b);
+    }
+    { // Casos en los que no debe proponer
+        Unmasker u; auto cp = gt; for (auto& v : cp) v *= 0.5f; check (listen (u, gt, cp) == Unmasker::State::copy, "copia de la propia pista: la detecta y no propone", (double) u.proposals.size());
+        Buf dl ((size_t) n); for (int i = 200; i < n; ++i) dl[(size_t) i] = gt[(size_t) (i - 200)]; check (listen (u, gt, dl) == Unmasker::State::copy, "copia con retraso: también", (double) u.proposals.size());
+        const Buf z ((size_t) n); check (listen (u, gt, z) == Unmasker::State::waiting, "sin cadena lateral: espera", 0);
+        auto soft = gt; setRms (soft, -55); auto loud = vo; setRms (loud, -16); check (listen (u, soft, loud) == Unmasker::State::nothing, "guitarra muy baja: no hay conflicto, no propone", (double) u.proposals.size());
+        Buf hat ((size_t) n); std::mt19937 r (3); std::normal_distribution<float> d (0, 0.05f); SvfState s; const auto c = plainSvf (2 * kPi * 10500 / SR, 0.7, 2); SvfState s2; for (int i = 0; i < n; ++i) hat[(size_t) i] = (float) s2.run (c, s.run (c, d (r))); auto low = guitar (n, 5); SvfState l1, l2; const auto k = plainSvf (2 * kPi * 900 / SR, 0.7, 0); for (auto& v : low) v = (float) l2.run (k, l1.run (k, v)); check (listen (u, hat, low) == Unmasker::State::nothing, "platos contra graves: no se molestan, no propone", (double) u.proposals.size());
+    }
+    { // Bombo y bajo
+        Buf kick ((size_t) n), bass ((size_t) n); for (int i = 0; i < n; ++i) { const double t = std::fmod (i / SR, 0.5); kick[(size_t) i] = (float) (0.5 * std::exp (-t * 14) * std::sin (2 * kPi * (55 * t + 6 * (1 - std::exp (-t * 40))))); double b = 0; for (int h = 1; h < 8; ++h) b += std::sin (2 * kPi * 61.7 * h * i / SR) / (h * h); bass[(size_t) i] = (float) (0.35 * b); }
+        Unmasker u; const auto st = listen (u, bass, kick); check (st == Unmasker::State::ready && u.proposals.front().freq < 140, "bombo contra bajo: propone ceder en los graves (Hz)", u.proposals.empty() ? 0 : u.proposals.front().freq);
+        for (auto& p : u.proposals) std::printf ("     %5.0f Hz  Q %.2f  %.1f dB  umbral %.0f  tapada %.0f%% -> %.0f%%\n", p.freq, p.q, p.range, p.threshold, p.maskedBefore, p.maskedAfter);
+    }
+    std::printf ("%d fallos\n", failures); return failures ? 1 : 0;
+}

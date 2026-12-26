@@ -1,0 +1,437 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+using namespace matiz;
+
+//============================================================================== Texto
+juce::String hzText (double f) { return f >= 1000 ? juce::String (f / 1000.0, f >= 10000 ? 1 : 2) + " kHz" : juce::String (f, f < 100 ? 1 : 0) + " Hz"; }
+
+juce::String noteName (double hz)
+{
+    static const char* const names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    const double n = 69 + 12 * std::log2 (hz / 440.0); const int k = juce::roundToInt (n), cents = juce::roundToInt ((n - k) * 100);
+    return juce::String (names[((k % 12) + 12) % 12]) + juce::String ((int) std::floor (k / 12.0) - 2) + (cents == 0 ? juce::String() : (cents > 0 ? " +" : " ") + juce::String (cents)); // octavas como en Logic: A3 = 440 Hz
+}
+
+double parseHz (const juce::String& text)
+{
+    auto t = text.trim().toLowerCase().replaceCharacter (',', '.');
+    if (t.isEmpty()) return 0;
+    const int base = juce::String ("c d ef g a b").indexOfChar (t[0]);
+    if (base >= 0 && t[0] != ' ')
+    {
+        int i = 1, semi = base; if (t[1] == '#') { ++semi; ++i; } else if (t[1] == 'b' && (juce::CharacterFunctions::isDigit (t[2]) || t[2] == '-')) { --semi; ++i; }
+        auto rest = t.substring (i).removeCharacters (" "); const int plus = juce::jmax (rest.indexOfChar ('+'), rest.lastIndexOfChar ('-') > 0 ? rest.lastIndexOfChar ('-') : -1);
+        const int oct = (plus > 0 ? rest.substring (0, plus) : rest).getIntValue(); const double cents = plus > 0 ? rest.substring (plus).getDoubleValue() : 0;
+        return 440.0 * std::exp2 ((semi + 12 * (oct + 2) - 69 + cents / 100) / 12.0);
+    }
+    return t.getDoubleValue() * (t.containsChar ('k') ? 1000.0 : 1.0);
+}
+
+//============================================================================== Registro de instancias
+namespace
+{
+    juce::CriticalSection& registryLock() { static juce::CriticalSection l; return l; }
+    juce::Array<MatizProcessor*>& registry() { static juce::Array<MatizProcessor*> r; return r; }
+    int nextNumber = 1;
+    bool isSoundParam (const juce::String& id) { return id != ParamIDs::bypass; }
+}
+juce::Array<MatizProcessor*> MatizProcessor::others (const MatizProcessor* me)
+{
+    const juce::ScopedLock l (registryLock()); auto r = registry(); r.removeFirstMatchingValue (const_cast<MatizProcessor*> (me)); return r;
+}
+juce::ListenerList<MatizProcessor::Watcher>& MatizProcessor::watchers() { static juce::ListenerList<Watcher> w; return w; }
+juce::String MatizProcessor::displayName() const { const juce::ScopedLock l (nameLock); return trackName.isNotEmpty() ? trackName : "Matiz " + juce::String (number); }
+
+//==============================================================================
+MatizProcessor::MatizProcessor()
+    : AudioProcessor (BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo(), true).withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+                                       .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)),
+      state (*this, nullptr, "Matiz", createLayout())
+{
+    for (int b = 0; b < kBands; ++b) for (int f = 0; f < kFields; ++f) raw.band[(size_t) b][(size_t) f] = state.getRawParameterValue (ParamIDs::band (b, f));
+    const auto v = [this] (const char* id) { return state.getRawParameterValue (id); };
+    raw.phase = v (ParamIDs::phase); raw.resolution = v (ParamIDs::resolution); raw.character = v (ParamIDs::character); raw.drive = v (ParamIDs::drive); raw.scale = v (ParamIDs::scale);
+    raw.output = v (ParamIDs::output); raw.balance = v (ParamIDs::balance); raw.autoGain = v (ParamIDs::autoGain); raw.invert = v (ParamIDs::invert); raw.qLink = v (ParamIDs::qLink); raw.bypass = v (ParamIDs::bypass);
+    for (auto* p : getParameters()) if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (p); r != nullptr && isSoundParam (r->paramID)) soundParams.push_back (r);
+    otherSlot = snapshot(); history = { otherSlot }; historyPos = 0;
+    fifoData.assign ((size_t) (3 << 16), 0);
+    addListener (this);
+    { const juce::ScopedLock l (registryLock()); registry().add (this); number = nextNumber++; }
+    startTimerHz (30);
+}
+
+MatizProcessor::~MatizProcessor()
+{
+    stopTimer(); removeListener (this);
+    { const juce::ScopedLock l (registryLock()); registry().removeFirstMatchingValue (this); }
+    if (! watchers().isEmpty())
+    {
+        const juce::MessageManagerLock mm; // no hace nada si ya estamos en el hilo de mensajes
+        watchers().call ([this] (Watcher& w) { w.processorGoing (this); });
+    }
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout MatizProcessor::createLayout()
+{
+    using namespace juce;
+    AudioProcessorValueTreeState::ParameterLayout layout;
+    const auto add = [&layout] (const String& id, const String& name, NormalisableRange<float> range, float def, const char* unit, int decimals)
+    {
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, range, def, AudioParameterFloatAttributes().withLabel (unit)
+            .withStringFromValueFunction ([decimals] (float v, int) { return String (v, decimals); })
+            .withValueFromStringFunction ([] (const String& t) { return t.replaceCharacter (',', '.').getFloatValue(); })));
+    };
+    const auto addHz = [&layout] (const String& id, const String& name, float lo, float hi, float def)
+    {
+        const NormalisableRange<float> r (lo, hi, [] (float a, float b, float t) { return a * std::pow (b / a, t); }, [] (float a, float b, float v) { return std::log (v / a) / std::log (b / a); }, [] (float a, float b, float v) { return jlimit (a, b, v); });
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, r, def, AudioParameterFloatAttributes()
+            .withStringFromValueFunction ([] (float v, int) { return hzText (v); }).withValueFromStringFunction ([] (const String& t) { return (float) parseHz (t); })));
+    };
+    const auto logRange = [] (float lo, float hi) { return NormalisableRange<float> (lo, hi, [] (float a, float b, float t) { return a * std::pow (b / a, t); }, [] (float a, float b, float v) { return std::log (v / a) / std::log (b / a); }, [] (float a, float b, float v) { return jlimit (a, b, v); }); };
+    const auto choice = [&layout] (const String& id, const String& name, StringArray items, int def, bool automatable = true) { layout.add (std::make_unique<AudioParameterChoice> (ParameterID { id, 1 }, name, items, def, AudioParameterChoiceAttributes().withAutomatable (automatable))); };
+    const auto toggle = [&layout] (const String& id, const String& name, bool def = false) { layout.add (std::make_unique<AudioParameterBool> (ParameterID { id, 1 }, name, def)); };
+
+    choice (ParamIDs::phase, "Fase", { "Latencia cero", "Natural", "Lineal" }, 0, false);
+    choice (ParamIDs::resolution, u ("Resolución lineal"), { "Baja", "Media", "Alta", u ("Máxima") }, 1, false);
+    choice (ParamIDs::character, u ("Carácter"), { "Limpio", "Sutil", u ("Cálido") }, 0);
+    add (ParamIDs::drive, "Empuje", { 0, 24, 0.1f }, 6, "dB", 1);
+    add (ParamIDs::scale, "Escala", { 0, 200, 0.1f }, 100, "%", 0);
+    add (ParamIDs::output, "Salida", { -24, 24, 0.01f }, 0, "dB", 1);
+    add (ParamIDs::balance, "Balance", { -100, 100, 1 }, 0, "%", 0);
+    toggle (ParamIDs::autoGain, "Autoganancia"); toggle (ParamIDs::invert, "Invertir fase"); toggle (ParamIDs::qLink, u ("Q analógico")); toggle (ParamIDs::bypass, "Bypass");
+
+    for (int b = 0; b < kBands; ++b)
+    {
+        const auto id = [b] (int f) { return ParamIDs::band (b, f); };
+        const auto nm = [b] (const char* w) { return "B" + String (b + 1) + " " + u (w); };
+        toggle (id (fOn), nm ("activa"));
+        choice (id (fShape), nm ("forma"), { "Campana", "Estante graves", "Estante agudos", "Corte de graves", "Corte de agudos", "Muesca", "Paso banda", u ("Estante inclinado"), u ("Inclinación"), "Pasa todo" }, 0);
+        addHz (id (fHz), nm ("frecuencia"), 10, 30000, 1000);
+        add (id (fGain), nm ("ganancia"), { -30, 30, 0.01f }, 0, "dB", 2);
+        add (id (fQ), nm ("Q"), logRange (0.05f, 40), 1, "", 2);
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id (fSlope), 1 }, nm ("pendiente"), NormalisableRange<float> (6, 97, 0.1f), 12.0f, AudioParameterFloatAttributes()
+            .withStringFromValueFunction ([] (float v, int) { return v >= kWallSlope ? String ("Muro") : String (v, std::abs (v - std::round (v)) < 0.05f ? 0 : 1) + " dB/oct"; })
+            .withValueFromStringFunction ([] (const String& t) { return t.trim().startsWithIgnoreCase ("m") ? 97.0f : t.replaceCharacter (',', '.').getFloatValue(); })));
+        choice (id (fPlace), nm ("canal"), { u ("Estéreo"), "Izquierda", "Derecha", "Medio", "Lados" }, 0);
+        choice (id (fDyn), nm ("modo"), { "Fija", u ("Dinámica"), "Espectral" }, 0);
+        add (id (fRange), nm ("movimiento"), { -30, 30, 0.1f }, 0, "dB", 1);
+        add (id (fThresh), nm ("umbral"), { -80, 20, 0.1f }, -30, "dB", 1);
+        add (id (fAttack), nm ("ataque"), logRange (0.5f, 500), 15, "ms", 1);
+        add (id (fRelease), nm ("recuperación"), logRange (5, 3000), 150, "ms", 0);
+        toggle (id (fRelative), nm ("umbral relativo"));
+        toggle (id (fBelow), nm ("actúa por debajo"));
+        choice (id (fReact), nm ("reacciona a"), { "Todo", "Ataques", "Cuerpo" }, 0);
+        toggle (id (fExt), nm ("cadena lateral"));
+        toggle (id (fFree), nm ("detector libre"));
+        addHz (id (fScLow), nm ("detector desde"), 20, 20000, 200);
+        addHz (id (fScHigh), nm ("detector hasta"), 20, 20000, 5000);
+        add (id (fDensity), nm ("detalle"), { 0, 100, 0.1f }, 60, "%", 0);
+    }
+    return layout;
+}
+
+//============================================================================== Presets de fábrica
+namespace
+{
+    Band mk (Shape s, float hz, float gain, float q = 1, float slope = 12) { Band b; b.on = true; b.shape = s; b.freq = hz; b.gain = gain; b.q = q; b.slope = slope; return b; }
+    Band dyn (float hz, float range, float q, float thr, float atk = 10, float rel = 120, Dyn mode = Dyn::dynamic, Shape s = Shape::bell)
+    { auto b = mk (s, hz, 0, q); b.dyn = mode; b.range = range; b.threshold = thr; b.relative = true; b.attack = atk; b.release = rel; b.density = 60; return b; }
+    constexpr float flat = 0.71f;
+    struct Preset { const char* name; std::vector<Band> bands; };
+    // Todos los umbrales son relativos: funcionan igual con la pista alta o baja.
+    const std::vector<Preset>& presets()
+    {
+        static const std::vector<Preset> p {
+            { "Vacío", {} },
+            { "Voz: limpieza natural", { mk (Shape::lowCut, 80, 0, flat, 18), dyn (250, -3.5f, 1, -4, 20, 200), dyn (3200, -3, 1.2f, -13), dyn (7200, -5, 1.6f, -14, 2, 60) } },
+            { "Voz: brillo que no molesta", { mk (Shape::lowCut, 80, 0, flat, 18), mk (Shape::highShelf, 9000, 3, flat), dyn (4000, -4, 0.9f, 7, 5, 100, Dyn::spectral), dyn (7500, -6, 1.4f, -14, 2, 60) } },
+            { "Voz: solo eses", { dyn (7000, -8, 1.2f, -13, 1, 50) } },
+            { "Voz: proximidad controlada", { mk (Shape::lowCut, 70, 0, flat, 12), dyn (160, -6, 0.8f, -7, 25, 250, Dyn::dynamic, Shape::lowShelf) } },
+            { "Voz: resonancias", { mk (Shape::lowCut, 70, 0, flat, 12), dyn (2000, -8, 0.3f, 7, 8, 120, Dyn::spectral) } },
+            { "SM58: presencia y aire", { mk (Shape::lowCut, 90, 0, flat, 18), mk (Shape::bell, 300, -2), mk (Shape::highShelf, 8000, 3.5f, flat), dyn (4500, -4, 1.3f, -13, 5, 90) } },
+            { "SM57: ampli de guitarra", { mk (Shape::lowCut, 90, 0, flat, 24), dyn (3300, -5, 1.2f, 7, 8, 100, Dyn::spectral), mk (Shape::highCut, 9500, 0, flat, 18) } },
+            { "Guitarra acústica", { mk (Shape::lowCut, 75, 0, flat, 12), dyn (190, -5, 1.3f, -9, 20, 250), dyn (2800, -4, 0.8f, 8, 10, 150, Dyn::spectral), mk (Shape::highShelf, 10000, 1.5f, flat) } },
+            { "Bajo: nota estable", { mk (Shape::lowCut, 32, 0, flat, 24), dyn (90, -5, 0.9f, -4, 20, 180), mk (Shape::bell, 800, 1.5f, 0.9f) } },
+            { "Bombo: golpe", { mk (Shape::lowCut, 28, 0, flat, 24), mk (Shape::bell, 60, 2), mk (Shape::bell, 350, -3), [] { auto b = dyn (3500, 5, 0.9f, -28, 1, 40); b.react = React::attacks; return b; }() } },
+            { "Caja: ataque sin cola", { mk (Shape::lowCut, 100, 0, flat, 18), [] { auto b = dyn (4000, 4, 0.8f, -20, 1, 50); b.react = React::attacks; return b; }(), [] { auto b = dyn (600, -4, 1, -14, 10, 80); b.react = React::body; return b; }() } },
+            { "Mezcla: suave", { dyn (250, -1.5f, 0.6f, -7, 30, 300), dyn (3500, -2, 0.7f, -14, 15, 200), mk (Shape::highShelf, 12000, 1, flat) } },
+            { "Mezcla: graves en el centro", { [] { auto b = mk (Shape::lowCut, 110, 0, flat, 12); b.place = Place::side; return b; }() } },
+        };
+        return p;
+    }
+}
+int MatizProcessor::getNumPrograms() { return (int) presets().size(); }
+const juce::String MatizProcessor::getProgramName (int i) { return juce::isPositiveAndBelow (i, getNumPrograms()) ? u (presets()[(size_t) i].name) : juce::String(); }
+void MatizProcessor::setCurrentProgram (int i)
+{
+    if (! juce::isPositiveAndBelow (i, getNumPrograms())) return;
+    currentProgram = i; clearBands();
+    const auto& p = presets()[(size_t) i]; for (size_t b = 0; b < p.bands.size(); ++b) writeBand ((int) b, p.bands[b]);
+    ++presetVersion;
+}
+
+//============================================================================== Parámetros
+void MatizProcessor::setParam (const juce::String& id, float value)
+{
+    if (auto* p = state.getParameter (id))
+    {
+        const float v = p->convertTo0to1 (value); if (std::abs (v - p->getValue()) < 1.0e-7f) return;
+        p->beginChangeGesture(); p->setValueNotifyingHost (v); p->endChangeGesture();
+    }
+}
+
+Band MatizProcessor::readBand (int b) const
+{
+    const auto v = [this, b] (BandField f) { return getBand (b, f); }; Band x;
+    x.on = v (fOn) > 0.5f; x.shape = (Shape) juce::roundToInt (v (fShape)); x.freq = v (fHz); x.gain = v (fGain); x.q = v (fQ); x.slope = v (fSlope); x.place = (Place) juce::roundToInt (v (fPlace));
+    x.dyn = (Dyn) juce::roundToInt (v (fDyn)); x.range = v (fRange); x.threshold = v (fThresh); x.attack = v (fAttack); x.release = v (fRelease); x.relative = v (fRelative) > 0.5f; x.below = v (fBelow) > 0.5f;
+    x.react = (React) juce::roundToInt (v (fReact)); x.external = v (fExt) > 0.5f; x.freeSc = v (fFree) > 0.5f; x.scLow = v (fScLow); x.scHigh = v (fScHigh); x.density = v (fDensity);
+    return x;
+}
+
+void MatizProcessor::writeBand (int b, const Band& x)
+{
+    const float v[kFields] = { x.on ? 1.0f : 0.0f, (float) x.shape, x.freq, x.gain, x.q, x.slope, (float) x.place, (float) x.dyn, x.range, x.threshold, x.attack, x.release, x.relative ? 1.0f : 0.0f, x.below ? 1.0f : 0.0f, (float) x.react,
+                               x.external ? 1.0f : 0.0f, x.freeSc ? 1.0f : 0.0f, x.scLow, x.scHigh, x.density };
+    for (int f = kFields; --f >= 0;) setBand (b, (BandField) f, v[f]); // «activa» al final
+}
+
+int MatizProcessor::addBand (const Band& x)
+{
+    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f && getBand (b, fGain) == 0 && getBand (b, fRange) == 0) { writeBand (b, x); return b; }
+    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f) { writeBand (b, x); return b; } // una apagada
+    return -1;
+}
+void MatizProcessor::clearBands() { const Band none; for (int b = 0; b < kBands; ++b) writeBand (b, none); }
+
+juce::String MatizProcessor::bandsToText (const juce::Array<int>& list) const
+{
+    juce::XmlElement x ("MatizBandas");
+    for (int b : list) { auto* e = x.createNewChildElement ("B"); for (int f = 0; f < kFields; ++f) e->setAttribute (ParamIDs::bandKeys[f], (double) getBand (b, (BandField) f)); }
+    return x.toString();
+}
+juce::Array<int> MatizProcessor::bandsFromText (const juce::String& t)
+{
+    juce::Array<int> made; const auto x = juce::parseXML (t); if (x == nullptr || ! x->hasTagName ("MatizBandas")) return made;
+    for (auto* e : x->getChildIterator())
+    {
+        const int b = addBand (mk (Shape::bell, 1000, 0)); if (b < 0) break;
+        for (int f = 0; f < kFields; ++f) if (e->hasAttribute (ParamIDs::bandKeys[f])) setBand (b, (BandField) f, (float) e->getDoubleAttribute (ParamIDs::bandKeys[f]));
+        made.add (b);
+    }
+    return made;
+}
+
+Settings MatizProcessor::currentSettings() const
+{
+    Settings s; for (int b = 0; b < kBands; ++b) s.bands[(size_t) b] = readBand (b);
+    s.phase = (Phase) livePhase.load(); s.resolution = liveRes.load(); s.character = (Character) juce::roundToInt (raw.character->load()); s.drive = raw.drive->load(); s.scale = raw.scale->load();
+    s.output = raw.output->load(); s.balance = raw.balance->load(); s.autoGain = raw.autoGain->load() > 0.5f; s.invert = raw.invert->load() > 0.5f; s.qLink = raw.qLink->load() > 0.5f; s.bypass = raw.bypass->load() > 0.5f;
+    s.soloBand = soloBand.load(); s.soloDelta = soloDelta.load();
+    return s;
+}
+
+//============================================================================== Deshacer, A/B
+MatizProcessor::Snapshot MatizProcessor::snapshot() const { Snapshot s; s.reserve (soundParams.size()); for (auto* p : soundParams) s.push_back (p->getValue()); return s; }
+void MatizProcessor::applySnapshot (const Snapshot& s)
+{
+    for (size_t i = 0; i < juce::jmin (s.size(), soundParams.size()); ++i)
+        if (auto* p = soundParams[i]; std::abs (p->getValue() - s[i]) > 1.0e-7f) { p->beginChangeGesture(); p->setValueNotifyingHost (s[i]); p->endChangeGesture(); }
+}
+void MatizProcessor::remember()
+{
+    if (! edited.load() || gestures.load() > 0) return;
+    edited = false; auto now = snapshot(); if (historyPos >= 0 && now == history[(size_t) historyPos]) return;
+    history.resize ((size_t) (historyPos + 1)); history.push_back (std::move (now)); if (history.size() > 200) history.erase (history.begin());
+    historyPos = (int) history.size() - 1;
+}
+void MatizProcessor::undo() { remember(); if (canUndo()) { applySnapshot (history[(size_t) --historyPos]); edited = false; } }
+void MatizProcessor::redo() { remember(); if (canRedo()) { applySnapshot (history[(size_t) ++historyPos]); edited = false; } }
+void MatizProcessor::switchSlot() { auto now = snapshot(); applySnapshot (otherSlot); otherSlot = std::move (now); slot = 1 - slot; }
+
+//============================================================================== Presets del usuario
+juce::File MatizProcessor::getUserPresetFolder()
+{
+    auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+   #if JUCE_MAC
+    base = base.getChildFile ("Application Support");
+   #endif
+    return base.getChildFile ("Matiz").getChildFile ("Presets");
+}
+juce::Array<juce::File> MatizProcessor::getUserPresets() { auto f = getUserPresetFolder().findChildFiles (juce::File::findFiles, false, "*.xml"); f.sort(); return f; }
+bool MatizProcessor::saveUserPreset (const juce::String& name)
+{
+    const auto clean = juce::File::createLegalFileName (name.trim()); if (clean.isEmpty()) return false;
+    juce::XmlElement xml ("MatizPreset"); for (auto* p : soundParams) xml.setAttribute (p->paramID, (double) p->convertFrom0to1 (p->getValue()));
+    const auto folder = getUserPresetFolder(); return folder.createDirectory().wasOk() && xml.writeTo (folder.getChildFile (clean + ".xml"));
+}
+bool MatizProcessor::loadUserPreset (const juce::File& file)
+{
+    const auto xml = juce::XmlDocument::parse (file); if (xml == nullptr || ! xml->hasTagName ("MatizPreset")) return false;
+    for (auto* p : soundParams) if (xml->hasAttribute (p->paramID)) setParam (p->paramID, (float) xml->getDoubleAttribute (p->paramID));
+    return true;
+}
+
+//============================================================================== Audio
+bool MatizProcessor::isBusesLayoutSupported (const BusesLayout& l) const
+{
+    const auto& out = l.getMainOutputChannelSet();
+    if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo()) return false;
+    if (l.getMainInputChannelSet() != out) return false;
+    if (l.inputBuses.size() > 1) { const auto& sc = l.getChannelSet (true, 1); if (! sc.isDisabled() && sc != juce::AudioChannelSet::mono() && sc != juce::AudioChannelSet::stereo()) return false; }
+    return true;
+}
+
+void MatizProcessor::prepareToPlay (double sampleRate, int block)
+{
+    livePhase = juce::roundToInt (raw.phase->load()); liveRes = juce::roundToInt (raw.resolution->load());
+    engine.prepare (sampleRate); rate = sampleRate; monoIn.assign ((size_t) juce::jmax (block, 8192), 0);
+    prepared = true; fresh = true;
+    if (const int l = engine.latencyFor ((Phase) livePhase.load(), liveRes.load()); l != getLatencySamples()) setLatencySamples (l);
+}
+
+void MatizProcessor::updateLatency()
+{
+    if (! prepared.load()) return;
+    const int p = juce::roundToInt (raw.phase->load()), r = juce::roundToInt (raw.resolution->load()); livePhase = p; liveRes = r;
+    if (const int l = engine.latencyFor ((Phase) p, r); l != getLatencySamples()) setLatencySamples (l);
+}
+
+void MatizProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+    engine.setSettings (currentSettings());
+    auto main = getBusBuffer (buffer, true, 0); const int n = main.getNumSamples(), nc = main.getNumChannels(); if (n == 0 || nc == 0) return;
+    const float* sc[2] = {}; int scCh = 0;
+    if (auto* bus = getBus (true, 1); bus != nullptr && bus->isEnabled()) { auto b = getBusBuffer (buffer, true, 1); scCh = juce::jmin (2, b.getNumChannels()); for (int i = 0; i < scCh; ++i) sc[i] = b.getReadPointer (i); }
+    scBus.store (scCh > 0, std::memory_order_relaxed);
+    const bool room = fifo.getFreeSpace() >= n && n <= (int) monoIn.size();
+    if (room) for (int i = 0; i < n; ++i) { float v = 0; for (int c = 0; c < nc; ++c) v += main.getSample (c, i); monoIn[(size_t) i] = v / (float) nc; }
+    int s1 = 0, n1 = 0, s2 = 0, n2 = 0; if (room) fifo.prepareToWrite (n, s1, n1, s2, n2);
+    // La cadena lateral se copia antes: en algunos anfitriones comparte memoria con la salida.
+    const auto at = [&] (int i) { return (size_t) ((i < n1 ? s1 + i : s2 + i - n1) * 3); };
+    if (room) for (int i = 0; i < n; ++i) { auto* d = fifoData.data() + at (i); d[0] = monoIn[(size_t) i]; d[2] = scCh == 0 ? 0 : scCh == 1 ? sc[0][i] : 0.5f * (sc[0][i] + sc[1][i]); }
+    engine.process (main.getArrayOfWritePointers(), nc, n, scCh > 0 ? sc : nullptr, scCh);
+    if (room) { for (int i = 0; i < n; ++i) { float v = 0; for (int c = 0; c < nc; ++c) v += main.getSample (c, i); fifoData[at (i) + 1] = v / (float) nc; } fifo.finishedWrite (n1 + n2); }
+}
+
+//============================================================================== Análisis (hilo de mensajes)
+void MatizProcessor::timerCallback() { updateLatency(); pullAnalyser(); remember(); }
+
+void MatizProcessor::pullAnalyser()
+{
+    if (! prepared.load()) return;
+    if (fresh.exchange (false))
+    {
+        fftSize = rate > 100000 ? 32768 : rate > 50000 ? 16384 : 8192; fft.prepare (fftSize); win.resize ((size_t) fftSize);
+        for (int i = 0; i < fftSize; ++i) win[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * ((float) i + 0.5f) / (float) fftSize);
+        for (auto& r : ring) r.assign ((size_t) fftSize, 0); fr.assign ((size_t) (fftSize / 2 + 1), 0); fi = fr; ft.assign ((size_t) fftSize, 0); unmasker.prepare (rate);
+    }
+    const int n = fifo.getNumReady(); if (n == 0) return;
+    for (auto& s : scratch) s.resize ((size_t) n);
+    int s1, n1, s2, n2; fifo.prepareToRead (n, s1, n1, s2, n2);
+    for (int i = 0; i < n1 + n2; ++i) { const auto* d = fifoData.data() + (size_t) (i < n1 ? s1 + i : s2 + i - n1) * 3; for (size_t k = 0; k < 3; ++k) scratch[k][(size_t) i] = d[k]; }
+    fifo.finishedRead (n1 + n2);
+    for (size_t k = 0; k < 3; ++k)
+    {
+        const int m = juce::jmin (n, fftSize); auto& r = ring[k];
+        std::memmove (r.data(), r.data() + m, sizeof (float) * (size_t) (fftSize - m)); std::memcpy (r.data() + fftSize - m, scratch[k].data() + n - m, sizeof (float) * (size_t) m);
+    }
+    if (scBus.load() && ! unmaskDone) unmasker.push (scratch[1].data(), scratch[2].data(), n, scratch[0].data());
+    if (frozen) return;
+    const double dt = n / rate; measure (input, ring[0], dt); measure (post, ring[1], dt); if (scBus.load()) measure (side, ring[2], dt);
+}
+
+void MatizProcessor::measure (Spectrum& s, const std::vector<float>& r, double dt)
+{
+    double e = 0; for (int i = 0; i < fftSize; ++i) { ft[(size_t) i] = r[(size_t) i] * win[(size_t) i]; e += r[(size_t) i] * r[(size_t) i]; }
+    const bool sound = e / fftSize > 1e-7;
+    fft.forward (ft.data(), fr.data(), fi.data());
+    const float norm = 16.0f / ((float) fftSize * (float) fftSize); const double hz = rate / fftSize; // seno a 0 dBFS = 0 dB
+    const auto pw = [&] (int k) { return (fr[(size_t) k] * fr[(size_t) k] + fi[(size_t) k] * fi[(size_t) k]) * norm; };
+    const float up = 0.35f + 0.6f * speed, down = 0.04f + 0.4f * speed * speed;
+    if (sound) s.seconds = juce::jmin (s.seconds + dt, 12.0);
+    for (int i = 0; i < kPoints; ++i)
+    {
+        const double a = pointHz (i - 0.5) / hz, b = pointHz (i + 0.5) / hz; float p;
+        if (a > fftSize / 2 - 2) p = 0;
+        else if (b - a < 1.5) { const double c = pointHz (i) / hz; const int k = juce::jlimit (0, fftSize / 2 - 1, (int) c); const float t = (float) (c - k); p = std::exp (std::log (pw (k) + 1e-14f) * (1 - t) + std::log (pw (k + 1) + 1e-14f) * t); }
+        else { p = 0; for (int k = (int) std::ceil (a); k <= juce::jmin (fftSize / 2, (int) b); ++k) p = juce::jmax (p, pw (k)); }
+        const float db = 10 * std::log10 (p + 1e-13f); auto& v = s.now[(size_t) i]; v += (db > v ? up : down) * (db - v); s.peak[(size_t) i] = juce::jmax (s.peak[(size_t) i] - 0.15f, v);
+        if (sound) { auto& q = s.power[(size_t) i]; q += juce::jmin (1.0, dt / juce::jmax (dt, s.seconds)) * ((double) p - q); }
+    }
+}
+
+std::array<float, kGrid> MatizProcessor::average (const Spectrum& s)
+{
+    std::array<float, kGrid> g; const double per = std::log (kMaxHz / kMinHz) / (kPoints - 1);
+    for (int i = 0; i < kGrid; ++i)
+    {
+        const int a = juce::jlimit (0, kPoints - 1, (int) (std::log (gridHz (i) / 1.04 / kMinHz) / per)), b = juce::jlimit (a + 1, kPoints, (int) std::ceil (std::log (gridHz (i) * 1.04 / kMinHz) / per) + 1);
+        double p = 0; for (int k = a; k < b; ++k) p += s.power[(size_t) k]; g[(size_t) i] = (float) (10 * std::log10 (p / (b - a) + 1e-13));
+    }
+    return g;
+}
+
+bool MatizProcessor::averageFile (const juce::File& f, std::array<float, kGrid>& out)
+{
+    juce::AudioFormatManager fm; fm.registerBasicFormats(); std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f)); if (r == nullptr || r->lengthInSamples < 8192) return false;
+    constexpr int N = 8192; RealFft t (N); juce::AudioBuffer<float> b ((int) juce::jmin (2u, r->numChannels), N); std::vector<float> x (N), re (N / 2 + 1), im (N / 2 + 1); std::vector<double> p (N / 2 + 1);
+    const juce::int64 step = juce::jmax ((juce::int64) N / 2, r->lengthInSamples / 600); // como mucho 600 ventanas repartidas por todo el archivo
+    for (juce::int64 at = 0; at + N <= r->lengthInSamples; at += step)
+    {
+        r->read (&b, 0, N, at, true, true);
+        for (int i = 0; i < N; ++i) { float v = 0; for (int c = 0; c < b.getNumChannels(); ++c) v += b.getSample (c, i); x[(size_t) i] = v * (0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / N)); }
+        t.forward (x.data(), re.data(), im.data()); for (size_t k = 0; k <= N / 2; ++k) p[k] += re[k] * re[k] + im[k] * im[k];
+    }
+    for (int i = 0; i < kGrid; ++i)
+    {
+        const double hz = r->sampleRate / N; const int a = juce::jlimit (1, N / 2 - 1, (int) (gridHz (i) / 1.04 / hz)), z = juce::jlimit (a + 1, N / 2, (int) std::ceil (gridHz (i) * 1.04 / hz) + 1);
+        double s = 0; for (int k = a; k < z; ++k) s += p[(size_t) k]; out[(size_t) i] = (float) (10 * std::log10 (s / (z - a) + 1e-13));
+    }
+    return true;
+}
+
+int MatizProcessor::matchTo (const std::array<float, kGrid>& ref, int bands)
+{
+    if (input.seconds < 2) return -1;
+    int made = 0; for (const auto& f : fitCurve (matchTarget (average (input), ref, 0.3f, 12), bands, 0.6)) if (addBand (mk (f.shape, f.freq, f.gain, f.q)) >= 0) ++made;
+    return made;
+}
+
+int MatizProcessor::applyProposals (const std::vector<Proposal>& list)
+{
+    int made = 0;
+    for (const auto& p : list)
+    {
+        auto b = mk (Shape::bell, p.freq, 0, p.q); b.dyn = Dyn::dynamic; b.range = p.range; b.threshold = p.threshold; b.external = true; b.attack = 15; b.release = 180;
+        if (addBand (b) >= 0) ++made;
+    }
+    unmaskDone = true; return made;
+}
+
+//============================================================================== Guardar con el proyecto
+void MatizProcessor::getStateInformation (juce::MemoryBlock& dest)
+{
+    if (auto xml = state.copyState().createXml())
+    {
+        xml->setAttribute ("slot", slot); xml->setAttribute ("viewW", viewW); xml->setAttribute ("viewH", viewH); xml->setAttribute ("unmaskDone", unmaskDone);
+        auto* o = xml->createNewChildElement ("OtroAB"); for (size_t i = 0; i < soundParams.size(); ++i) o->setAttribute (soundParams[i]->paramID, (double) otherSlot[i]);
+        auto* v = xml->createNewChildElement ("Vista"); viewOptions.copyToXmlAttributes (*v);
+        copyXmlToBinary (*xml, dest);
+    }
+}
+
+void MatizProcessor::setStateInformation (const void* data, int size)
+{
+    auto xml = getXmlFromBinary (data, size); if (xml == nullptr || ! xml->hasTagName (state.state.getType())) return;
+    slot = juce::jlimit (0, 1, xml->getIntAttribute ("slot")); viewW = xml->getIntAttribute ("viewW"); viewH = xml->getIntAttribute ("viewH"); unmaskDone = xml->getBoolAttribute ("unmaskDone");
+    if (auto* o = xml->getChildByName ("OtroAB")) { for (size_t i = 0; i < soundParams.size(); ++i) otherSlot[i] = (float) o->getDoubleAttribute (soundParams[i]->paramID, otherSlot[i]); xml->removeChildElement (o, true); }
+    if (auto* v = xml->getChildByName ("Vista")) { viewOptions.setFromXmlAttributes (*v); xml->removeChildElement (v, true); }
+    for (auto* a : { "slot", "viewW", "viewH", "unmaskDone" }) xml->removeAttribute (a);
+    state.replaceState (juce::ValueTree::fromXml (*xml));
+    updateLatency(); history = { snapshot() }; historyPos = 0; edited = false;
+}
+
+juce::AudioProcessorEditor* MatizProcessor::createEditor() { return new MatizEditor (*this); }
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new MatizProcessor(); }

@@ -1,0 +1,83 @@
+// Pruebas del plugin completo, como lo usa Logic: instancia nueva desde el
+// segundo 0, tiempo real y bounce, guardar y reabrir, varias pistas a la vez.
+// Uso: MatizPluginTests [voz.f32 (mono, 48 kHz)] [carpeta para capturas]
+#include "PluginEditor.h"
+#include <cstdio>
+using namespace matiz;
+
+static int failures = 0;
+static void check (bool ok, const char* what, double v = 0) { std::printf ("%s  %-80s %.4g\n", ok ? "ok   " : "FALLO", what, v); if (! ok) ++failures; }
+using Audio = juce::AudioBuffer<float>;
+
+static Audio source (const juce::String& path)
+{
+    juce::MemoryBlock mb; if (path.isNotEmpty() && juce::File (path).loadFileAsData (mb)) { const int skip = 48000 * 4, n = juce::jmin ((int) (mb.getSize() / 4) - skip, 48000 * 12); Audio b (1, n); b.copyFrom (0, 0, static_cast<const float*> (mb.getData()) + skip, n); return b; }
+    Audio b (1, 48000 * 10); double ph = 0; juce::Random r (4); for (int i = 0; i < b.getNumSamples(); ++i) { ph += 170.0 * (1 + 0.02 * std::sin (i * 0.0007)) / 48000; double v = 0; for (int k = 1; k < 60; ++k) v += std::cos (2 * kPi * k * ph) / k * (k == 15 ? 4 : 1); b.setSample (0, i, (float) (0.05 * v * (i % 96000 < 70000 ? 1 : 0.02)) + 0.002f * (r.nextFloat() - 0.5f)); } return b;
+}
+static Audio guitar (int n) { Audio b (1, n); b.clear(); for (int hit = 0; hit * 14000 < n; ++hit) for (double f0 : { 110., 164.8, 220., 277.2 }) for (int h = 1; h < 24; ++h) for (int i = hit * 14000; i < juce::jmin (n, hit * 14000 + 28000); ++i) { const double t = (i - hit * 14000) / 48000.0; b.addSample (0, i, (float) (0.025 / std::pow (h, 0.7) * std::exp (-t * 3 * std::sqrt (h)) * std::sin (2 * kPi * f0 * h * t))); } return b; }
+
+static Audio render (MatizProcessor& p, const Audio& in, int block, bool offline, const Audio* sc = nullptr, bool tick = false)
+{
+    if (sc != nullptr) { auto l = p.getBusesLayout(); l.inputBuses.getReference (1) = juce::AudioChannelSet::stereo(); p.setBusesLayout (l); }
+    p.setNonRealtime (offline); p.setRateAndBufferSizeDetails (48000, block); p.prepareToPlay (48000, block); Audio out (2, in.getNumSamples()); juce::MidiBuffer midi; int since = 0;
+    for (int pos = 0; pos < in.getNumSamples(); pos += block)
+    {
+        const int n = juce::jmin (block, in.getNumSamples() - pos); Audio b (juce::jmax (2, p.getTotalNumInputChannels()), n); b.clear();
+        for (int c = 0; c < 2; ++c) { b.copyFrom (c, 0, in, 0, pos, n); if (sc != nullptr) b.copyFrom (2 + c, 0, *sc, 0, pos, n); }
+        p.processBlock (b, midi); for (int c = 0; c < 2; ++c) out.copyFrom (c, pos, b, c, 0, n); if (tick && (since += n) >= 1600) { since = 0; p.tick(); }
+    }
+    return out;
+}
+static double diff (const Audio& a, const Audio& b) { double m = 0; for (int c = 0; c < 2; ++c) for (int i = 0; i < a.getNumSamples(); ++i) m = juce::jmax (m, (double) std::abs (a.getSample (c, i) - b.getSample (c, i))); return m; }
+static void shot (MatizEditor& e, const juce::String& dir, const char* name)
+{
+    for (int i = 0; i < 12; ++i) e.refresh(); const auto img = e.createComponentSnapshot (e.getLocalBounds(), true, dir.isEmpty() ? 1.0f : 2.0f); check (img.isValid(), name);
+    if (dir.isNotEmpty()) { auto f = juce::File (dir).getChildFile (juce::String (name) + ".png"); f.deleteFile(); juce::FileOutputStream os (f); juce::PNGImageFormat().writeImageToStream (img, os); }
+}
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI init; const auto in = source (argc > 1 ? juce::String (argv[1]) : juce::String()); const juce::String dir = argc > 2 ? argv[2] : "";
+    const auto make = [] { return std::unique_ptr<MatizProcessor> (dynamic_cast<MatizProcessor*> (createPluginFilter())); };
+    check (std::abs (parseHz ("2k") - 2000) + std::abs (parseHz ("1,5k") - 1500) + std::abs (parseHz ("A3") - 440) + std::abs (parseHz ("a4") - 880) + std::abs (parseHz ("440") - 440) < 0.01 && std::abs (parseHz ("C#2+13") - 138.59 * std::exp2 (13 / 1200.0)) < 0.1, "frecuencias escritas a mano", parseHz ("C#2+13"));
+
+    for (int phase = 0; phase < 3; ++phase)
+    {
+        auto a = make(); a->setCurrentProgram (2); a->setParam (ParamIDs::phase, (float) phase); a->setParam (ParamIDs::character, 2); a->setBand (5, fShape, 3); a->setBand (5, fPlace, 4); a->setBand (5, fHz, 200); a->setBand (5, fOn, 1);
+        const auto live = render (*a, in, 128, false); auto b = make(); juce::MemoryBlock st; a->getStateInformation (st); b->setStateInformation (st.getData(), (int) st.getSize()); const auto bounce = render (*b, in, 1024, true);
+        check (diff (live, bounce) < 1.0e-6, "reabrir el proyecto y hacer bounce = lo que sonaba", diff (live, bounce)); a->reset(); const auto again = render (*a, in, 512, false); check (diff (live, again) == 0, "   volver al principio = igual; latencia declarada", a->getLatencySamples());
+        check (a->getLatencySamples() == (phase == 0 ? 0 : phase == 1 ? 768 : 2560), "   latencia correcta", a->getLatencySamples());
+    }
+    { // Mono
+        auto a = make(); juce::AudioProcessor::BusesLayout l; l.inputBuses.add (juce::AudioChannelSet::mono()); l.inputBuses.add (juce::AudioChannelSet::disabled()); l.outputBuses.add (juce::AudioChannelSet::mono()); check (a->setBusesLayout (l), "admite pista mono"); a->setCurrentProgram (1); a->prepareToPlay (48000, 512); juce::MidiBuffer m; double top = 0; for (int p = 0; p + 512 < 96000; p += 512) { Audio b (1, 512); b.copyFrom (0, 0, in, 0, p, 512); a->processBlock (b, m); top = juce::jmax (top, (double) b.getMagnitude (0, 512)); } check (top > 0.001 && top < 4, "   y suena", top);
+    }
+    { // Presets, deshacer, A/B, copiar y pegar
+        auto a = make(); for (int i = 0; i < a->getNumPrograms(); ++i) { a->setCurrentProgram (i); render (*a, in, 512, true); } a->setCurrentProgram (0); a->tick();
+        a->setBand (0, fGain, 5); a->tick(); a->setBand (0, fGain, 9); a->tick(); a->undo(); check (a->getBand (0, fGain) == 5, "deshacer", a->getBand (0, fGain)); a->redo(); check (a->getBand (0, fGain) == 9, "rehacer", a->getBand (0, fGain));
+        a->switchSlot(); check (a->getBand (0, fGain) == 0, "A/B: el otro juego", a->getBand (0, fGain)); a->switchSlot(); a->setBand (0, fHz, 333); a->setBand (0, fOn, 1); auto b = make(); const auto m = b->bandsFromText (a->bandsToText ({ 0 })); check (m.size() == 1 && std::abs (b->getBand (m[0], fHz) - 333) < 0.1, "copiar bandas a otra pista", b->getBand (m[0], fHz));
+    }
+    { // Umbrales de los presets con la toma: que ninguno esté siempre parado ni siempre a tope
+        for (int i : { 1, 2, 3, 4, 5, 6 }) { auto a = make(); a->setCurrentProgram (i); a->setRateAndBufferSizeDetails (48000, 512); a->prepareToPlay (48000, 512); juce::MidiBuffer m; double acc[kBands] {}; int n = 0; for (int p = 0; p + 512 < in.getNumSamples(); p += 512) { Audio b (2, 512); for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, in, 0, p, 512); a->processBlock (b, m); ++n; for (int k = 0; k < kBands; ++k) if (a->readBand (k).isDynamic()) acc[k] += std::abs (a->getEngine().uiDyn[(size_t) k].load() / a->getBand (k, fRange)); }
+            for (int k = 0; k < kBands; ++k) if (a->readBand (k).isDynamic()) std::printf ("     preset %d banda %d (%s): actúa de media al %.0f %%, nivel habitual %.0f, umbral %.0f\n", i, k + 1, hzText (a->getBand (k, fHz)).toRawUTF8(), 100 * acc[k] / n, a->getEngine().uiTypical[(size_t) k].load(), a->getBand (k, fThresh)); }
+    }
+
+    // Interfaz
+    const auto gt = guitar (in.getNumSamples());
+    {
+        auto a = make(); render (*a, in, 512, false, nullptr, true); std::unique_ptr<MatizEditor> e (dynamic_cast<MatizEditor*> (a->createEditor())); shot (*e, dir, "vacio");
+        a->setCurrentProgram (2); render (*a, in, 512, false, nullptr, true); e->refresh(); e->view->graph.select ({ 2 }); shot (*e, dir, "espectral"); a->setCurrentProgram (1); render (*a, in, 512, false, nullptr, true); e->refresh(); a->setBand (2, fFree, 1); e->view->graph.select ({ 2 }); shot (*e, dir, "dinamica"); e->view->graph.select ({ 0 }); a->viewOptions.set ("keys", 1); e->view->graph.resized(); a->setParam (ParamIDs::phase, 2); shot (*e, dir, "corte-teclado");
+    }
+    {
+        // Guitarra con la voz por la cadena lateral: la propuesta sale sola y no cambia nada hasta aceptarla
+        auto a = make(); auto v = in, g = gt; v.applyGain (0.06f / v.getRMSLevel (0, 0, v.getNumSamples())); g.applyGain (0.1f / g.getRMSLevel (0, 0, g.getNumSamples())); const auto out = render (*a, g, 512, false, &v, true);
+        double d = 0; for (int i = 0; i < g.getNumSamples(); ++i) d = juce::jmax (d, (double) std::abs (out.getSample (0, i) - g.getSample (0, i))); check (a->unmasker.getState() == Unmasker::State::ready, "hacer hueco: propone solo, sin pulsar nada", (double) a->unmasker.proposals.size()); check (d == 0, "   ...y no toca el sonido hasta aceptarlo", d);
+        std::unique_ptr<MatizEditor> e (dynamic_cast<MatizEditor*> (a->createEditor())); shot (*e, dir, "hacer-hueco"); const int n = a->applyProposals (a->unmasker.proposals); const auto after = render (*a, g, 512, false, &v, true); double c = 0; for (int i = 0; i < g.getNumSamples(); ++i) c = juce::jmax (c, (double) std::abs (after.getSample (0, i) - g.getSample (0, i))); check (n > 0 && c > 0.005, "   aceptada: la guitarra cede", c); shot (*e, dir, "hueco-aplicado");
+        auto b = make(); render (*b, g, 512, false, &g, true); check (b->unmasker.getState() == Unmasker::State::copy, "«Cadena lateral: No» de Logic (copia de la pista): no propone");
+        // Igualar: la guitarra hacia la voz
+        const int made = b->matchTo (MatizProcessor::average (a->side), 8); check (made > 0, "igualar a una referencia: bandas", made); const auto before = matchTarget (MatizProcessor::average (b->input), MatizProcessor::average (a->side), 0.3f, 12); render (*b, g, 512, false, nullptr, true); auto now = b->post; now = Spectrum(); b->post = Spectrum(); render (*b, g, 512, false, nullptr, true);
+        const auto left = matchTarget (MatizProcessor::average (b->post), MatizProcessor::average (a->side), 0.3f, 12); double s0 = 0, s1 = 0; for (int i = 10; i < kGrid - 10; ++i) { s0 += before[(size_t) i] * before[(size_t) i]; s1 += left[(size_t) i] * left[(size_t) i]; } check (s1 < s0 * 0.25, "   la diferencia de tono que queda (de 1)", std::sqrt (s1 / s0));
+        // Varias pistas: editar otra desde aquí y cerrarla mientras se mira
+        check (MatizProcessor::others (a.get()).size() == 1, "ve las otras pistas", MatizProcessor::others (a.get()).size()); std::unique_ptr<MatizEditor> f (dynamic_cast<MatizEditor*> (a->createEditor())); f->showNow (b.get()); check (&f->view->p == b.get(), "se ve la otra pista desde esta"); f->view->graph.select ({ 0 }); f->refresh(); b.reset(); check (&f->view->p == a.get(), "si se quita la otra pista, vuelve a la propia"); shot (*f, {}, "tras quitar la otra pista"); f.reset(); e.reset();
+    }
+    std::printf ("%d fallos\n", failures); return failures ? 1 : 0;
+}

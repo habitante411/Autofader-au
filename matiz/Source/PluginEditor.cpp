@@ -1,0 +1,738 @@
+#include "PluginEditor.h"
+using namespace matiz;
+
+namespace
+{
+    juce::FontOptions font (float size, bool bold = false) { return juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain); }
+    juce::String signedDb (float v, int dec = 1) { return (v > 0 ? "+" : "") + juce::String (v, dec) + " dB"; }
+    const char* const shapeNames[] = { "Campana", "Estante de graves", "Estante de agudos", "Corte de graves", "Corte de agudos", "Muesca", "Paso banda", "Estante inclinado", "Inclinación", "Pasa todo (solo fase)" };
+    const char* const placeNames[] = { "Estéreo", "Izquierda", "Derecha", "Medio", "Lados" };
+    const char* const placeTags[] = { "", "I", "D", "M", "S" };
+}
+
+namespace ui
+{
+juce::Colour hueFor (double hz)
+{
+    const float t = juce::jlimit (0.0f, 1.0f, (float) (std::log (hz / 30) / std::log (16000.0 / 30)));
+    return juce::Colour::fromHSV (t * 0.78f, 0.58f, 1.0f, 1.0f);
+}
+
+LookAndFeel::LookAndFeel()
+{
+    const std::pair<int, juce::Colour> c[] = {
+        { juce::PopupMenu::backgroundColourId, colours::panel }, { juce::PopupMenu::textColourId, colours::text }, { juce::PopupMenu::headerTextColourId, colours::dim },
+        { juce::PopupMenu::highlightedBackgroundColourId, colours::ivory }, { juce::PopupMenu::highlightedTextColourId, colours::bg },
+        { juce::ComboBox::backgroundColourId, colours::well }, { juce::ComboBox::outlineColourId, colours::line }, { juce::ComboBox::textColourId, colours::text }, { juce::ComboBox::arrowColourId, colours::muted },
+        { juce::TooltipWindow::backgroundColourId, colours::panel }, { juce::TooltipWindow::textColourId, colours::text }, { juce::TooltipWindow::outlineColourId, colours::line },
+        { juce::Slider::textBoxTextColourId, colours::text }, { juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack }, { juce::Slider::textBoxHighlightColourId, colours::ivory.withAlpha (0.35f) },
+        { juce::Slider::trackColourId, colours::ivory }, { juce::Slider::backgroundColourId, colours::line }, { juce::Slider::thumbColourId, colours::text },
+        { juce::TextEditor::backgroundColourId, colours::well }, { juce::TextEditor::textColourId, colours::text }, { juce::TextEditor::focusedOutlineColourId, colours::ivory }, { juce::TextEditor::outlineColourId, colours::line },
+        { juce::AlertWindow::backgroundColourId, colours::panel }, { juce::AlertWindow::textColourId, colours::text }, { juce::AlertWindow::outlineColourId, colours::line },
+        { juce::TextButton::buttonColourId, colours::well }, { juce::TextButton::buttonOnColourId, colours::ivory }, { juce::TextButton::textColourOffId, colours::muted }, { juce::TextButton::textColourOnId, colours::bg } };
+    for (auto& [id, col] : c) setColour (id, col);
+}
+
+void LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float a0, float a1, juce::Slider& s)
+{
+    const auto b = juce::Rectangle<int> (x, y, w, h).toFloat(); const auto c = b.getCentre(); const float r = juce::jmin (b.getWidth(), b.getHeight()) * 0.5f - 2;
+    const auto col = s.isEnabled() ? s.findColour (juce::Slider::rotarySliderFillColourId) : colours::line; const float a = a0 + pos * (a1 - a0);
+    const float from = s.getMinimum() < 0 && s.getMaximum() > 0 ? a0 + (float) s.valueToProportionOfLength (0) * (a1 - a0) : a0;
+    // Corona de marcas: se encienden desde el punto neutro hasta el valor
+    constexpr int ticks = 31;
+    for (int i = 0; i < ticks; ++i)
+    {
+        const float t = a0 + (a1 - a0) * (float) i / (ticks - 1); const bool lit = t >= juce::jmin (from, a) - 0.01f && t <= juce::jmax (from, a) + 0.01f;
+        g.setColour (lit ? col : colours::line); g.drawLine ({ c.getPointOnCircumference (r - 4.5f, t), c.getPointOnCircumference (r, t) }, 2.0f);
+    }
+    const float in = r - 8;
+    g.setGradientFill ({ colours::knob.brighter (0.16f), c.x, c.y - in, colours::knob.darker (0.3f), c.x, c.y + in, false }); g.fillEllipse (c.x - in, c.y - in, in * 2, in * 2);
+    g.setColour (s.isMouseOverOrDragging() ? colours::text : col); const auto dotP = c.getPointOnCircumference (in * 0.68f, a); g.fillEllipse (juce::Rectangle<float> (5.5f, 5.5f).withCentre (dotP));
+}
+
+void LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& c, bool over, bool)
+{
+    const auto r = b.getLocalBounds().toFloat().reduced (0.5f); const float rad = juce::jmin (r.getHeight() * 0.5f, 13.0f);
+    g.setColour ((over && ! b.getToggleState() ? c.brighter (0.1f) : c).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f)); g.fillRoundedRectangle (r, rad);
+    if (! b.getToggleState()) { g.setColour (colours::line); g.drawRoundedRectangle (r, rad, 1); }
+}
+void LookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool)
+{
+    g.setFont (font (13, true)); g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.4f));
+    g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (6, 0), juce::Justification::centred, 1, 0.85f);
+}
+
+//============================================================================== Mandos
+Knob::Knob (juce::String n, juce::String tip) : name (std::move (n))
+{
+    slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag); slider.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 84, 18); slider.setTooltip (tip); slider.setColour (juce::Slider::rotarySliderFillColourId, colours::ivory); slider.setScrollWheelEnabled (true);
+    slider.onValueChange = [this] { const double v = slider.getValue(), w = last; last = v; if (onEdit != nullptr && (slider.isMouseButtonDown() || slider.isMouseOverOrDragging() || slider.hasKeyboardFocus (true))) onEdit (w, v); };
+    addAndMakeVisible (slider);
+}
+void Knob::setHorizontal() { horizontal = true; slider.setSliderStyle (juce::Slider::LinearHorizontal); slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 58, 18); }
+void Knob::attach (MatizProcessor& p, const juce::String& id)
+{
+    att.reset(); auto* par = p.getState().getParameter (id); const auto edit = std::move (onEdit); onEdit = nullptr;
+    att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.getState(), id, slider);
+    slider.setTextValueSuffix (par->getLabel().isEmpty() ? juce::String() : " " + par->getLabel()); slider.setDoubleClickReturnValue (true, par->convertFrom0to1 (par->getDefaultValue()));
+    slider.updateText(); last = slider.getValue(); onEdit = edit;
+}
+void Knob::paint (juce::Graphics& g)
+{
+    g.setColour (slider.isEnabled() ? colours::muted : colours::dim); g.setFont (font (13, true));
+    g.drawText (name, horizontal ? getLocalBounds().removeFromTop (16).withTrimmedLeft (4) : getLocalBounds().removeFromTop (17), horizontal ? juce::Justification::centredLeft : juce::Justification::centred);
+}
+void Knob::resized() { slider.setBounds (getLocalBounds().withTrimmedTop (horizontal ? 15 : 18)); }
+
+Segmented::Segmented (juce::StringArray l, juce::String tip) : labels (std::move (l)) { setTooltip (tip); setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+void Segmented::attach (MatizProcessor& p, const juce::String& id)
+{
+    att = std::make_unique<juce::ParameterAttachment> (*p.getState().getParameter (id), [this] (float v) { selected = juce::roundToInt (v); repaint(); }, nullptr); att->sendInitialUpdate();
+}
+void Segmented::paint (juce::Graphics& g)
+{
+    const auto b = getLocalBounds().toFloat().reduced (0.5f); const float rad = juce::jmin (13.0f, b.getHeight() * 0.5f); g.setColour (colours::well); g.fillRoundedRectangle (b, rad); g.setColour (colours::line); g.drawRoundedRectangle (b, rad, 1);
+    const float w = b.getWidth() / (float) labels.size(); g.setFont (font (13, true));
+    for (int i = 0; i < labels.size(); ++i)
+    {
+        const auto r = b.withX (b.getX() + w * (float) i).withWidth (w).reduced (2.5f); if (i == selected) { g.setColour (accent); g.fillRoundedRectangle (r, rad - 2.5f); }
+        g.setColour (i == selected ? colours::bg : colours::muted); g.drawFittedText (labels[i], r.toNearestInt(), juce::Justification::centred, 1, 0.85f);
+    }
+}
+void Segmented::mouseDown (const juce::MouseEvent& e)
+{
+    const int i = juce::jlimit (0, labels.size() - 1, e.x * labels.size() / juce::jmax (1, getWidth())); selected = i; repaint();
+    if (att != nullptr) att->setValueAsCompleteGesture ((float) i);
+    if (onEdit != nullptr) onEdit (i);
+}
+
+//============================================================================== Formas
+ShapePicker::ShapePicker() { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+void ShapePicker::attach (MatizProcessor& p, const juce::String& id) { att = std::make_unique<juce::ParameterAttachment> (*p.getState().getParameter (id), [this] (float v) { selected = juce::roundToInt (v); repaint(); }, nullptr); att->sendInitialUpdate(); }
+int ShapePicker::cellAt (juce::Point<int> q) const { return juce::jlimit (0, 4, q.x * 5 / juce::jmax (1, getWidth())) + 5 * juce::jlimit (0, 1, q.y * 2 / juce::jmax (1, getHeight())); }
+juce::String ShapePicker::getTooltip() { return u (shapeNames[cellAt (getMouseXYRelative())]); }
+void ShapePicker::mouseDown (const juce::MouseEvent& e) { const int i = cellAt (e.getPosition()); if (att != nullptr) att->setValueAsCompleteGesture ((float) i); if (onEdit != nullptr) onEdit (i); }
+void ShapePicker::paint (juce::Graphics& g)
+{
+    const float w = (float) getWidth() / 5, h = (float) getHeight() / 2;
+    for (int i = 0; i < kNumShapes; ++i)
+    {
+        const auto r = juce::Rectangle<float> (w * (float) (i % 5), h * (float) (i / 5), w, h).reduced (2); g.setColour (i == selected ? accent : colours::well); g.fillRoundedRectangle (r, 7);
+        if (i != selected) { g.setColour (colours::line); g.drawRoundedRectangle (r, 7, 1); }
+        const auto c = r.reduced (7, 7); juce::Path path;
+        if ((Shape) i == Shape::allPass) { path.addEllipse (juce::Rectangle<float> (c.getHeight(), c.getHeight()).withCentre (c.getCentre())); path.startNewSubPath (c.getCentreX(), c.getY() - 2); path.lineTo (c.getCentreX(), c.getBottom() + 2); }
+        else
+        {
+            SectionList l; buildSections (l, (Shape) i, 1, (Shape) i == Shape::flatTilt ? 7 : 9, i == 0 || i == 5 || i == 6 ? 1.4 : 0.71, i == 3 || i == 4 ? 18 : 12); const bool drop = i == 5 || i == 6 || i == 3 || i == 4;
+            for (int k = 0; k <= 30; ++k)
+            {
+                const double db = 20 * std::log10 (std::abs (analogResponse (l, std::exp2 ((k - 15) / 5.0))) + 1e-6); const float y = drop ? juce::jmap ((float) juce::jmax (-20.0, db), -20.0f, 2.0f, c.getBottom(), c.getY()) : juce::jmap ((float) juce::jlimit (-11.0, 11.0, db), -11.0f, 11.0f, c.getBottom(), c.getY());
+                const float x = c.getX() + c.getWidth() * (float) k / 30; if (k == 0) path.startNewSubPath (x, y); else path.lineTo (x, y);
+            }
+        }
+        g.setColour (i == selected ? colours::bg : colours::muted); g.strokePath (path, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+}
+
+//============================================================================== Umbral
+void ThresholdMeter::setBand (MatizProcessor* proc, int b)
+{
+    att.reset(); p = proc; band = b; if (p == nullptr) return;
+    att = std::make_unique<juce::ParameterAttachment> (*p->getState().getParameter (ParamIDs::band (b, fThresh)), [this] (float v) { value = v; repaint(); }, nullptr); att->sendInitialUpdate();
+}
+void ThresholdMeter::paint (juce::Graphics& g)
+{
+    if (p == nullptr) return;
+    const float now = p->getEngine().uiLevel[(size_t) band].load(); shown += (now > shown ? 0.6f : 0.2f) * (now - shown);
+    auto b = getLocalBounds().toFloat(); g.setFont (font (13, true)); g.setColour (colours::muted); const auto head = b.removeFromTop (18);
+    g.drawText ("Umbral", head, juce::Justification::centredLeft); g.setColour (colours::text); g.drawText (juce::String (value, 1) + " dB", head, juce::Justification::centredRight);
+    b = b.removeFromTop (20).reduced (0, 3); g.setColour (colours::well); g.fillRoundedRectangle (b, 5);
+    const auto xOf = [&] (float db) { return b.getX() + b.getWidth() * juce::jlimit (0.0f, 1.0f, (db + 80) / 100); };
+    const float xl = xOf (shown), xt = xOf (value); g.setColour (accent.withAlpha (0.35f)); g.fillRoundedRectangle (b.withRight (juce::jmax (b.getX() + 1, xl)), 5);
+    const bool under = p->getBand (band, fBelow) > 0.5f; g.setColour (accent);
+    if (! under && xl > xt) g.fillRect (juce::Rectangle<float>::leftTopRightBottom (xt, b.getY(), xl, b.getBottom())); if (under && xl < xt) g.fillRect (juce::Rectangle<float>::leftTopRightBottom (xl, b.getY(), xt, b.getBottom()));
+    g.setColour (colours::text); g.fillRoundedRectangle (xt - 2, b.getY() - 3, 4, b.getHeight() + 6, 2);
+}
+void ThresholdMeter::mouseDown (const juce::MouseEvent& e) { if (att == nullptr) return; att->beginGesture(); mouseDrag (e); }
+void ThresholdMeter::mouseDrag (const juce::MouseEvent& e) { if (att != nullptr) att->setValueAsPartOfGesture (juce::jlimit (-80.0f, 20.0f, -80 + 100 * (float) e.x / (float) juce::jmax (1, getWidth()))); }
+void ThresholdMeter::mouseUp (const juce::MouseEvent&) { if (att != nullptr) att->endGesture(); }
+
+//============================================================================== Gráfica
+Graph::Graph (MatizProcessor& proc) : p (proc) { setWantsKeyboardFocus (false); }
+
+void Graph::resized()
+{
+    auto b = getLocalBounds().toFloat(); keys = b.removeFromBottom (opt ("keys", 0) > 0.5f ? 34.0f : 20.0f); plot = b.reduced (1);
+    xs.clear(); for (float x = plot.getX(); x <= plot.getRight() + 2; x += 2.5f) xs.push_back (hzFor (x));
+    for (auto& c : cache) c.scale = -1;
+}
+
+float Graph::ySpec (float db, int i) const
+{
+    const float lo = -opt ("floor", 90), t = db + opt ("tilt", 4.5f) * (float) std::log2 (pointHz (i) / 1000.0);
+    return juce::jmap (juce::jlimit (lo, 0.0f, t), lo, 0.0f, plot.getBottom(), plot.getY() + 6);
+}
+
+juce::Point<float> Graph::dot (const Band& b) const { return { juce::jlimit (plot.getX(), plot.getRight(), xFor (b.freq)), juce::jlimit (plot.getY() + 8, plot.getBottom() - 8, yFor (hasGain (b.shape) ? b.gain * p.getParam (ParamIDs::scale) * 0.01f : 0)) }; }
+
+std::vector<float> Graph::curveOf (const Band& b, double extra) const
+{
+    SectionList l; const double g = b.gain * p.getParam (ParamIDs::scale) * 0.01 + extra; std::vector<float> y; y.reserve (xs.size());
+    buildSections (l, b.shape, 2 * kPi * b.freq, hasGain (b.shape) ? g : 0, effectiveQ (b, g, p.getParam (ParamIDs::qLink) > 0.5f), b.slope);
+    for (double hz : xs) y.push_back ((float) (20 * std::log10 (std::abs (analogResponse (l, 2 * kPi * hz)) + 1e-5))); return y;
+}
+
+double Graph::snapped (double hz) const { return opt ("keys", 0) > 0.5f ? 440 * std::exp2 (std::round (12 * std::log2 (hz / 440)) / 12) : hz; }
+
+void Graph::tick()
+{
+    for (int b = 0; b < kBands; ++b) { const float v = p.getEngine().uiDyn[(size_t) b].load(); dyn[(size_t) b] += 0.55f * (v - dyn[(size_t) b]); }
+    for (int i = selection.size(); --i >= 0;) if (p.getBand (selection[i], fOn) < 0.5f && p.getBand (selection[i], fGain) == 0 && p.getBand (selection[i], fRange) == 0 && ! moving && p.getBand (selection[i], fHz) == 1000) { selection.remove (i); if (onSelection) onSelection(); }
+    repaint();
+}
+
+void Graph::paint (juce::Graphics& g)
+{
+    const float scale = p.getParam (ParamIDs::scale); const bool link = p.getParam (ParamIDs::qLink) > 0.5f, bypassed = p.getParam (ParamIDs::bypass) > 0.5f;
+    g.setColour (colours::well); g.fillRoundedRectangle (plot, 10);
+    // Rejilla
+    g.setFont (font (12));
+    for (double f : { 20., 50., 100., 200., 500., 1000., 2000., 5000., 10000., 20000. })
+    {
+        const float x = xFor (f); g.setColour (colours::line.withAlpha (0.5f)); g.drawVerticalLine ((int) x, plot.getY(), plot.getBottom());
+        g.setColour (colours::dim); g.drawText (f >= 1000 ? juce::String ((int) f / 1000) + "k" : juce::String ((int) f), juce::Rectangle<float> (x - 20, keys.getBottom() - 17, 40, 16), juce::Justification::centred);
+    }
+    const float stepDb = range() / (range() == 3 ? 3 : range() == 30 ? 3 : 4);
+    for (float d = -range(); d <= range() + 0.01f; d += stepDb)
+    {
+        const float y = yFor (d); g.setColour (colours::line.withAlpha (std::abs (d) < 0.01f ? 1.0f : 0.45f)); g.drawHorizontalLine ((int) y, plot.getX(), plot.getRight());
+        g.setColour (colours::dim); g.drawText ((d > 0 ? "+" : "") + juce::String (d, stepDb < 1 ? 1 : 0), juce::Rectangle<float> (plot.getRight() - 42, y - 15, 36, 14), juce::Justification::centredRight);
+    }
+    if (opt ("keys", 0) > 0.5f)
+        for (int n = 12; n < 128; ++n)
+        {
+            const double hz = 440 * std::exp2 ((n - 69) / 12.0); if (hz < kMinHz || hz > kMaxHz) continue; const float a = xFor (hz * std::exp2 (-0.5 / 12)), z = xFor (hz * std::exp2 (0.5 / 12)); const int k = n % 12; const bool black = k == 1 || k == 3 || k == 6 || k == 8 || k == 10;
+            g.setColour (black ? colours::bg.darker (0.4f) : hueFor (hz).withAlpha (k == 0 ? 0.85f : 0.4f)); g.fillRect (a + 0.5f, keys.getY() + 2, z - a - 1, 12.0f);
+        }
+
+    g.saveState(); { juce::Path clip; clip.addRoundedRectangle (plot, 10); g.reduceClipRegion (clip); }
+    // Espectros
+    const auto trace = [&] (const std::array<float, kPoints>& v, bool fill) { juce::Path q; for (int i = 0; i < kPoints; ++i) { const float x = xFor (pointHz (i)), y = ySpec (v[(size_t) i], i); if (i == 0) q.startNewSubPath (x, y); else q.lineTo (x, y); } if (fill) { q.lineTo (plot.getRight(), plot.getBottom() + 2); q.lineTo (plot.getX(), plot.getBottom() + 2); q.closeSubPath(); } return q; };
+    if (opt ("showPre", 1) > 0.5f) { g.setColour (colours::muted.withAlpha (0.12f)); g.fillPath (trace (p.input.now, true)); }
+    if (opt ("showPost", 1) > 0.5f)
+    {
+        // El espectro lleva el color de cada frecuencia
+        juce::ColourGradient grad (hueFor (kMinHz).withAlpha (0.42f), plot.getX(), 0, hueFor (kMaxHz).withAlpha (0.42f), plot.getRight(), 0, false); for (int i = 1; i < 12; ++i) grad.addColour (i / 12.0, hueFor (kMinHz * std::pow (kMaxHz / kMinHz, i / 12.0)).withAlpha (0.42f));
+        g.setGradientFill (grad); g.fillPath (trace (p.post.now, true)); g.strokePath (trace (p.post.peak, false), juce::PathStrokeType (1.0f));
+        g.setGradientFill ({ colours::well.withAlpha (0.0f), 0, plot.getY() + plot.getHeight() * 0.35f, colours::well.withAlpha (0.75f), 0, plot.getBottom(), false }); g.fillRect (plot);
+    }
+    // Otra pista o la cadena lateral, y dónde chocan
+    const Spectrum* rival = compareWith != nullptr ? &compareWith->post : (opt ("showSide", 1) > 0.5f && p.sidechainOn() ? &p.side : nullptr);
+    if (rival != nullptr)
+    {
+        g.setColour (colours::side.withAlpha (0.8f)); g.strokePath (trace (rival->now, false), juce::PathStrokeType (1.2f));
+        for (int i = 2; i + 2 < kPoints; i += 2)
+        {
+            const float a = juce::jlimit (0.0f, 1.0f, (juce::jmin (p.post.now[(size_t) i], rival->now[(size_t) i]) + 4.5f * (float) std::log2 (pointHz (i) / 1000) + 52) / 22) * juce::jlimit (0.0f, 1.0f, 1 - std::abs (p.post.now[(size_t) i] - rival->now[(size_t) i]) / 14);
+            if (a > 0.08f) { g.setColour (colours::warn.withAlpha (a * 0.3f)); g.fillRect (juce::Rectangle<float>::leftTopRightBottom (xFor (pointHz (i - 1)), plot.getY(), xFor (pointHz (i + 1)), plot.getBottom())); }
+        }
+    }
+
+    // Curvas
+    std::vector<float> fixed (xs.size()), live (xs.size()); bool anyDyn = false;
+    const auto pathOf = [&] (const std::vector<float>& y) { juce::Path q; for (size_t i = 0; i < xs.size(); ++i) { const float x = xFor (xs[i]), yy = juce::jlimit (plot.getY() - 40, plot.getBottom() + 40, yFor (y[i])); if (i == 0) q.startNewSubPath (x, yy); else q.lineTo (x, yy); } return q; };
+    const auto between = [&] (const std::vector<float>& a, const std::vector<float>& b) { auto q = pathOf (a); for (size_t i = xs.size(); i-- > 0;) q.lineTo (xFor (xs[i]), juce::jlimit (plot.getY() - 40, plot.getBottom() + 40, yFor (b[i]))); q.closeSubPath(); return q; };
+    const std::vector<float> zero (xs.size(), 0.0f);
+    for (int b = 0; b < kBands; ++b)
+    {
+        const auto x = p.readBand (b); const bool shown = x.on || selection.contains (b); if (! shown) continue;
+        auto& c = cache[(size_t) b]; const auto& k = c.band; if (c.scale != scale || c.link != link || k.shape != x.shape || k.freq != x.freq || k.gain != x.gain || k.q != x.q || k.slope != x.slope) c.y = curveOf (x, 0); c.band = x; c.scale = scale; c.link = link;
+        if (x.on) for (size_t i = 0; i < xs.size(); ++i) { fixed[i] += c.y[i]; }
+        auto now = c.y; const bool moves = x.isDynamic();
+        if (x.on && moves && x.dyn == Dyn::dynamic && std::abs (dyn[(size_t) b]) > 0.02f) { now = curveOf (x, dyn[(size_t) b]); anyDyn = true; }
+        if (moves && x.dyn == Dyn::spectral) anyDyn = true;
+        if (x.on) for (size_t i = 0; i < xs.size(); ++i) live[i] += now[i];
+        const auto col = hueFor (x.freq); const bool sel = selection.contains (b);
+        if (moves && (sel || hover == b))
+        {
+            const auto lim = curveOf (x, x.range * scale * 0.01); g.setColour (col.withAlpha (0.16f)); g.fillPath (between (c.y, lim)); juce::Path dashed; const float dash[] = { 5, 4 }; juce::PathStrokeType (1.2f).createDashedStroke (dashed, pathOf (lim), dash, 2); g.setColour (col.withAlpha (0.7f)); g.fillPath (dashed);
+        }
+        if (x.on) { g.setColour (col.withAlpha (sel ? 0.32f : 0.13f)); g.fillPath (between (now, zero)); }
+        if (sel || hover == b) { g.setColour (col.withAlpha (x.on ? 0.9f : 0.4f)); g.strokePath (pathOf (now), juce::PathStrokeType (1.2f)); }
+    }
+    if (anyDyn)
+        for (size_t i = 0; i < xs.size(); ++i)
+        {
+            const double pos = juce::jlimit (0.0, 254.999, 255 * std::log (juce::jmax (20.0, xs[i]) / 20) / std::log (1000.0)); const auto k = (size_t) pos; const float t = (float) (pos - (double) k); const auto& s = p.getEngine().uiSpectral;
+            const auto v = [&] (size_t j) { return 0.5f * (s[0][j].load (std::memory_order_relaxed) + s[1][j].load (std::memory_order_relaxed)); }; live[i] += v (k) + t * (v (k + 1) - v (k));
+        }
+    const auto curveCol = bypassed ? colours::dim : colours::ivory;
+    if (anyDyn) { g.setColour (curveCol.withAlpha (0.35f)); g.strokePath (pathOf (fixed), juce::PathStrokeType (1.3f)); }
+    g.setColour (curveCol); g.strokePath (pathOf (anyDyn ? live : fixed), juce::PathStrokeType (2.4f, juce::PathStrokeType::curved));
+
+    if (sketch.size() > 1) { juce::Path q; q.startNewSubPath (sketch.front()); for (auto& s : sketch) q.lineTo (s); g.setColour (colours::warn); g.strokePath (q, juce::PathStrokeType (3, juce::PathStrokeType::curved, juce::PathStrokeType::rounded)); }
+    if (rubber) { g.setColour (colours::ivory.withAlpha (0.12f)); g.fillRect (rubberBox); g.setColour (colours::ivory); g.drawRect (rubberBox, 1); }
+    // Propuestas para hacer hueco
+    for (size_t i = 0; i < ghosts.size(); ++i)
+    {
+        const auto& q = ghosts[i]; Band b; b.freq = q.freq; b.q = q.q; b.gain = q.range; const auto y = curveOf (b, 0); g.setColour (colours::side.withAlpha ((int) i == ghostHover ? 0.5f : 0.25f)); g.fillPath (between (y, zero)); g.setColour (colours::side); g.strokePath (pathOf (y), juce::PathStrokeType (1.4f));
+        const auto c = juce::Point<float> (xFor (q.freq), yFor (q.range)); g.drawEllipse (juce::Rectangle<float> (20, 20).withCentre (c), 1.6f); g.setFont (font (12, true)); g.drawText (juce::String ((int) i + 1), juce::Rectangle<float> (20, 20).withCentre (c), juce::Justification::centred);
+    }
+    g.restoreState();
+
+    // Puntos
+    for (int b = 0; b < kBands; ++b)
+    {
+        const auto x = p.readBand (b); if (! x.on && ! selection.contains (b)) continue;
+        const auto c = dot (x); const bool hot = hover == b || selection.contains (b); const float r = hot ? 11.0f : 9.0f; const auto col = x.on ? hueFor (x.freq) : colours::dim;
+        if (x.isDynamic()) { const float t = juce::jlimit (0.0f, 1.0f, std::abs (dyn[(size_t) b] / x.range)); g.setColour (col.withAlpha (0.35f)); g.drawEllipse (juce::Rectangle<float> (2 * r + 9, 2 * r + 9).withCentre (c), 2.5f); juce::Path a; a.addCentredArc (c.x, c.y, r + 4.5f, r + 4.5f, 0, 0, juce::MathConstants<float>::twoPi * t, true); g.setColour (col); g.strokePath (a, juce::PathStrokeType (2.5f)); }
+        g.setColour (col); g.fillEllipse (juce::Rectangle<float> (2 * r, 2 * r).withCentre (c)); if (selection.contains (b)) { g.setColour (colours::text); g.drawEllipse (juce::Rectangle<float> (2 * r, 2 * r).withCentre (c), 2); }
+        g.setColour (colours::bg); g.setFont (font (12, true)); g.drawText (juce::String (b + 1), juce::Rectangle<float> (2 * r, 2 * r).withCentre (c), juce::Justification::centred);
+        if (x.place != Place::stereo) { g.setColour (col); g.drawText (placeTags[(int) x.place], juce::Rectangle<float> (16, 14).withCentre (c.translated (0, -r - 11)), juce::Justification::centred); }
+    }
+    if (hoverPeak >= 0) { const juce::Point<float> c (xFor (pointHz (hoverPeak)), ySpec (p.post.peak[(size_t) hoverPeak], hoverPeak)); g.setColour (colours::text); g.drawEllipse (juce::Rectangle<float> (14, 14).withCentre (c), 1.6f); }
+
+    // Lectura
+    juce::String t; const int hb = moving && ! selection.isEmpty() ? selection[0] : hover;
+    if (sketching) t = u ("Dibuja la curva que quieres, de izquierda a derecha");
+    else if (hb >= 0) { const auto x = p.readBand (hb); t = hzText (x.freq) + "  " + noteName (x.freq) + (hasGain (x.shape) ? "   " + signedDb (x.gain) : juce::String()) + "   Q " + juce::String (x.q, 2) + (x.isDynamic() ? u ("   se mueve ") + signedDb (dyn[(size_t) hb]) : juce::String()); }
+    else if (hoverPeak >= 0) t = "Pico en " + hzText (pointHz (hoverPeak)) + "  " + noteName (pointHz (hoverPeak)) + u ("   arrástralo para bajarlo");
+    else if (plot.contains (mouse)) t = hzText (hzFor (mouse.x)) + "  " + noteName (hzFor (mouse.x)) + (selection.isEmpty() ? u ("   doble clic: banda nueva · con Alt: dinámica") : juce::String());
+    if (t.isNotEmpty())
+    {
+        const float w = (float) juce::GlyphArrangement::getStringWidthInt (font (13), t) + 22; const auto r = juce::Rectangle<float> (plot.getX() + 10, plot.getBottom() - 32, w, 23);
+        g.setColour (colours::panel.withAlpha (0.94f)); g.fillRoundedRectangle (r, 11); g.setColour (colours::text); g.setFont (font (13)); g.drawText (t, r, juce::Justification::centred);
+    }
+}
+
+int Graph::bandAt (juce::Point<float> q) const
+{
+    int best = -1; float d = 15; for (int b = 0; b < kBands; ++b) { const auto x = p.readBand (b); if (! x.on && ! selection.contains (b)) continue; if (const float e = dot (x).getDistanceFrom (q); e < d) { d = e; best = b; } } return best;
+}
+int Graph::peakAt (juce::Point<float> q) const
+{
+    if (opt ("showPost", 1) < 0.5f || opt ("grab", 1) < 0.5f) return -1; const auto& v = p.post.peak; int best = -1; float d = 9;
+    for (int i = 4; i + 4 < kPoints; ++i) if (v[(size_t) i] > -85 && v[(size_t) i] >= v[(size_t) i - 1] && v[(size_t) i] > v[(size_t) i + 1] && v[(size_t) i] > v[(size_t) i - 4] + 2 && v[(size_t) i] > v[(size_t) i + 4] + 2)
+        if (const float e = juce::Point<float> (xFor (pointHz (i)), ySpec (v[(size_t) i], i)).getDistanceFrom (q); e < d) { d = e; best = i; }
+    return best;
+}
+
+void Graph::select (juce::Array<int> s) { selection = std::move (s); if (onSelection) onSelection(); repaint(); }
+void Graph::mouseMove (const juce::MouseEvent& e) { mouse = e.position; hover = sketching ? -1 : bandAt (mouse); hoverPeak = hover < 0 && ! sketching ? peakAt (mouse) : -1; setMouseCursor (sketching ? juce::MouseCursor::CrosshairCursor : hover >= 0 || hoverPeak >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor); }
+void Graph::mouseExit (const juce::MouseEvent&) { mouse = { -1, -1 }; hover = hoverPeak = -1; }
+
+void Graph::beginMove()
+{
+    starts.clear(); moving = true;
+    for (int b : selection) { starts.push_back ({ b, p.getBand (b, fHz), p.getBand (b, fGain), p.getBand (b, fQ), p.getBand (b, fRange) }); for (auto f : { fHz, fGain, fRange }) par (b, f)->beginChangeGesture(); }
+}
+void Graph::endMove() { if (moving) for (auto& s : starts) for (auto f : { fHz, fGain, fRange }) par (s.band, f)->endChangeGesture(); starts.clear(); moving = false; if (soloing) { soloing = false; p.soloBand = -1; } }
+
+int Graph::create (juce::Point<float> q, bool dynamic)
+{
+    Band b; b.on = true; b.freq = (float) snapped (juce::jlimit (10.0, 30000.0, hzFor (q.x))); const float db = (float) juce::jlimit (-30.0, 30.0, dbFor (q.y));
+    // La forma depende de dónde se crea: cortes en los extremos, estantes cerca de ellos.
+    if (! dynamic && b.freq < 45) { b.shape = Shape::lowCut; b.q = 0.71f; b.slope = 18; } else if (! dynamic && b.freq > 16000) { b.shape = Shape::highCut; b.q = 0.71f; b.slope = 18; }
+    else if (b.freq < 100) { b.shape = Shape::lowShelf; b.q = 0.71f; } else if (b.freq > 9000) { b.shape = Shape::highShelf; b.q = 0.71f; }
+    if (dynamic) { b.dyn = Dyn::dynamic; b.range = std::abs (db) < 0.5f ? -4 : db; b.relative = true; b.threshold = -12; } else if (hasGain (b.shape)) b.gain = db;
+    return p.addBand (b);
+}
+
+void Graph::mouseDown (const juce::MouseEvent& e)
+{
+    if (moving) endMove();
+    if (sketching) { sketch = { e.position }; return; }
+    const int b = bandAt (e.position);
+    if (b >= 0)
+    {
+        if (e.mods.isPopupMenu()) { if (! selection.contains (b)) select ({ b }); menuFor (b); return; }
+        if (e.mods.isShiftDown()) { auto s = selection; if (s.contains (b)) s.removeFirstMatchingValue (b); else s.add (b); select (s); return; }
+        if (e.mods.isAltDown() && e.mods.isCommandDown()) { p.setBand (b, fShape, (float) ((juce::roundToInt (p.getBand (b, fShape)) + 1) % kNumShapes)); return; }
+        if (e.mods.isAltDown()) { p.setBand (b, fOn, p.getBand (b, fOn) > 0.5f ? 0.0f : 1.0f); select ({ b }); return; }
+        if (! selection.contains (b)) select ({ b }); else if (selection[0] != b) { auto s = selection; s.removeFirstMatchingValue (b); s.insert (0, b); select (s); }
+        dragOffset = dot (p.readBand (b)) - e.position; beginMove(); if (e.mods.isCommandDown()) { soloing = true; p.soloDelta = false; p.soloBand = b; } return;
+    }
+    if (e.mods.isPopupMenu()) { menuFor (-1); return; }
+    if (hoverPeak >= 0)
+    {
+        Band n; n.on = true; n.freq = (float) pointHz (hoverPeak); n.q = 6; const int made = p.addBand (n); if (made < 0) return; hoverPeak = -1; select ({ made }); dragOffset = { 0, yFor (0) - e.position.y }; beginMove(); return;
+    }
+    if (! plot.contains (e.position)) return;
+    rubber = true; rubberBox = { e.position.x, e.position.y, 0, 0 }; if (! e.mods.isShiftDown()) select ({});
+}
+
+void Graph::mouseDrag (const juce::MouseEvent& e)
+{
+    mouse = e.position;
+    if (sketching) { if (! sketch.empty() && e.position.x > sketch.back().x) sketch.push_back (e.position); return; }
+    if (rubber) { rubberBox = juce::Rectangle<float> (e.mouseDownPosition, e.position); juce::Array<int> s; for (int b = 0; b < kBands; ++b) { const auto x = p.readBand (b); if (x.on && rubberBox.contains (dot (x))) s.add (b); } if (s != selection) select (s); return; }
+    if (! moving || starts.empty() || e.getDistanceFromDragStart() < 2) return;
+    const auto at = e.mouseDownPosition + (e.position - e.mouseDownPosition) * (e.mods.isShiftDown() ? 0.2f : 1.0f) + dragOffset; const auto set = [this] (int b, BandField f, float v) { auto* q = par (b, f); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+    const auto& m = starts.front(); const double ratio = snapped (juce::jlimit (10.0, 30000.0, hzFor (at.x))) / m.hz; const float sc = juce::jmax (0.05f, p.getParam (ParamIDs::scale) * 0.01f); const float dG = (float) dbFor (at.y) / sc - m.gain;
+    for (auto& s : starts)
+    {
+        const auto x = p.readBand (s.band); set (s.band, fHz, (float) juce::jlimit (10.0, 30000.0, s.hz * ratio));
+        if (! hasGain (x.shape)) continue;
+        // Con Alt se arrastra el movimiento dinámico en vez de la ganancia
+        if (e.mods.isAltDown() && canBeDynamic (x.shape)) { if (x.dyn == Dyn::off) p.setBand (s.band, fDyn, 1); set (s.band, fRange, juce::jlimit (-30.0f, 30.0f, s.range + dG)); }
+        else set (s.band, fGain, juce::jlimit (-30.0f, 30.0f, s.gain + dG * (selection.size() > 1 && s.gain * m.gain < 0 ? -1.0f : 1.0f)));
+    }
+}
+
+void Graph::mouseUp (const juce::MouseEvent&)
+{
+    endMove(); rubber = false;
+    if (sketching && sketch.size() > 4)
+    {
+        std::array<float, kGrid> t {}; const float x0 = sketch.front().x, x1 = sketch.back().x;
+        for (int i = 0; i < kGrid; ++i)
+        {
+            const float x = xFor (gridHz (i)); if (x < x0 - 30 || x > x1 + 30) continue; size_t k = 1; while (k + 1 < sketch.size() && sketch[k].x < x) ++k; const auto a = sketch[k - 1], b = sketch[k]; const float f = juce::jlimit (0.0f, 1.0f, (x - a.x) / juce::jmax (0.5f, b.x - a.x));
+            const float edge = juce::jlimit (0.0f, 1.0f, 1 - juce::jmax (x0 > plot.getX() + 40 ? x0 - x : 0, x1 < plot.getRight() - 40 ? x - x1 : 0) / 30); t[(size_t) i] = (float) dbFor (a.y + f * (b.y - a.y)) * edge;
+        }
+        juce::Array<int> made; for (const auto& f : fitCurve (t, 6, juce::jmax (0.4, range() * 0.05))) { Band b; b.on = true; b.shape = f.shape; b.freq = f.freq; b.gain = f.gain; b.q = f.q; if (const int n = p.addBand (b); n >= 0) made.add (n); }
+        sketching = false; if (onSketchDone) onSketchDone(); select (made);
+    }
+    sketch.clear();
+}
+
+void Graph::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (sketching || e.mods.isPopupMenu()) return; endMove(); rubber = false;
+    if (const int b = bandAt (e.position); b >= 0) { p.setBand (b, fGain, 0); return; } // doble clic en un punto: ganancia a 0
+    if (plot.contains (e.position)) if (const int n = create (e.position, e.mods.isAltDown()); n >= 0) select ({ n });
+}
+
+void Graph::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    const int at = bandAt (e.position); if (at < 0 && selection.isEmpty()) return; juce::Array<int> list = at >= 0 && ! selection.contains (at) ? juce::Array<int> { at } : selection; const float d = (w.isReversed ? -1 : 1) * (std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : w.deltaX);
+    for (int b : list)
+        if (e.mods.isAltDown()) { const auto x = p.readBand (b); if (! canBeDynamic (x.shape)) continue; if (x.dyn == Dyn::off) p.setBand (b, fDyn, 1); p.setBand (b, fRange, juce::jlimit (-30.0f, 30.0f, x.range + d * 6)); }
+        else if (e.mods.isShiftDown()) p.setBand (b, fSlope, juce::jlimit (6.0f, 97.0f, p.getBand (b, fSlope) + d * 12));
+        else p.setBand (b, fQ, juce::jlimit (0.05f, 40.0f, p.getBand (b, fQ) * std::exp (d * 1.2f)));
+}
+
+void Graph::copyBands() { if (! selection.isEmpty()) juce::SystemClipboard::copyTextToClipboard (p.bandsToText (selection)); }
+void Graph::pasteBands() { if (auto m = p.bandsFromText (juce::SystemClipboard::getTextFromClipboard()); ! m.isEmpty()) select (m); }
+void Graph::deleteSelected() { const auto s = selection; select ({}); for (int b : s) p.writeBand (b, Band()); }
+
+void Graph::menuFor (int b)
+{
+    juce::PopupMenu m; const juce::Component::SafePointer<Graph> safe (this);
+    const auto all = [safe] (std::function<void (Graph&, int)> f) { return [safe, f] { if (safe != nullptr) for (int k : juce::Array<int> (safe->selection)) f (*safe, k); }; };
+    if (b >= 0)
+    {
+        const auto x = p.readBand (b); juce::PopupMenu shapes, places, slopes;
+        for (int i = 0; i < kNumShapes; ++i) shapes.addItem (u (shapeNames[i]), true, (int) x.shape == i, all ([i] (Graph& g, int k) { g.p.setBand (k, fShape, (float) i); }));
+        for (int i = 0; i < 5; ++i) places.addItem (u (placeNames[i]), true, (int) x.place == i, all ([i] (Graph& g, int k) { g.p.setBand (k, fPlace, (float) i); }));
+        for (int s : { 6, 12, 18, 24, 36, 48, 72, 96, 97 }) slopes.addItem (s == 97 ? juce::String ("Muro") : juce::String (s) + " dB/oct", true, juce::roundToInt (x.slope) == s, all ([s] (Graph& g, int k) { g.p.setBand (k, fSlope, (float) s); }));
+        const auto split = [&] (int a, int c) { return all ([a, c] (Graph& g, int k) { auto n = g.p.readBand (k); g.p.setBand (k, fPlace, (float) a); n.place = (Place) c; g.p.addBand (n); }); };
+        places.addSeparator(); places.addItem ("Separar en izquierda y derecha", split (1, 2)); places.addItem ("Separar en medio y lados", split (3, 4));
+        m.addSubMenu ("Forma", shapes); m.addSubMenu ("Pendiente", slopes); m.addSubMenu ("Canal", places);
+        m.addItem (x.dyn == Dyn::off ? u ("Hacer dinámica") : u ("Dejar fija"), canBeDynamic (x.shape), false, all ([on = x.dyn == Dyn::off] (Graph& g, int k) { if (! on) { g.p.setBand (k, fDyn, 0); return; } g.p.setBand (k, fRelative, 1); g.p.setBand (k, fThresh, -12); if (g.p.getBand (k, fRange) == 0) g.p.setBand (k, fRange, -4); g.p.setBand (k, fDyn, 1); }));
+        m.addSeparator(); m.addItem ("Invertir ganancia", hasGain (x.shape), false, all ([] (Graph& g, int k) { g.p.setBand (k, fGain, -g.p.getBand (k, fGain)); g.p.setBand (k, fRange, -g.p.getBand (k, fRange)); }));
+        m.addItem (x.on ? "Apagar" : "Encender", all ([on = x.on] (Graph& g, int k) { g.p.setBand (k, fOn, on ? 0.0f : 1.0f); })); m.addItem ("Copiar", [safe] { if (safe != nullptr) safe->copyBands(); });
+    }
+    m.addItem ("Pegar bandas", [safe] { if (safe != nullptr) safe->pasteBands(); }); 
+    if (b >= 0) { m.addSeparator(); m.addItem ("Borrar", [safe] { if (safe != nullptr) safe->deleteSelected(); }); }
+    else { m.addItem ("Seleccionar todas", [safe] { if (safe == nullptr) return; juce::Array<int> s; for (int k = 0; k < kBands; ++k) if (safe->p.getBand (k, fOn) > 0.5f) s.add (k); safe->select (s); }); m.addItem ("Borrar todas las bandas", [safe] { if (safe != nullptr) { safe->select ({}); safe->p.clearBands(); } }); }
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition().withParentComponent (getTopLevelComponent()));
+}
+} // namespace ui
+
+//==============================================================================
+using namespace ui;
+
+MatizView::MatizView (MatizProcessor& shown, MatizEditor& ed)
+    : graph (shown), p (shown), editor (ed),
+      phase ({ "Latencia cero", "Natural", "Lineal" }, u ("Latencia cero: para grabar y mezclar. Natural: la fase de un EQ analógico hasta 20 kHz. Lineal: no toca la fase; para máster y pistas con varios micros.")),
+      resolution ({ "Baja", "Media", "Alta", u ("Máx.") }, u ("Resolución de la fase lineal. Más alta: más precisa en graves y más latencia.")),
+      character ({ "Limpio", "Sutil", u ("Cálido") }, u ("Saturación de todo el EQ. Sutil: armónicos impares. Cálido: también pares.")),
+      place ({ u ("Estéreo"), "I", "D", "Medio", "Lados" }, u ("En qué parte de la imagen actúa esta banda.")),
+      mode ({ "Fija", u ("Dinámica"), "Espectral" }, u ("Fija: EQ normal. Dinámica: la banda entera se mueve con el nivel. Espectral: dentro de la banda, solo se mueve lo que sobresale.")),
+      react ({ "Todo", "Ataques", "Cuerpo" }, u ("Todo: sigue el nivel. Ataques: solo los golpes. Cuerpo: deja pasar el golpe y actúa después.")),
+      intensity ({ "Suave", "Normal", "Fuerte" }, u ("Cuánto sitio se deja.")),
+      freq ("Frecuencia", u ("Escribe 2k, 440 o una nota: A3, C#2+13.")), gain ("Ganancia", u ("Lo que sube o baja siempre.")), q ("Q", u ("Ancho. También con la rueda del ratón sobre el punto.")), slope ("Pendiente", u ("De 6 a 96 dB por octava, sin escalones. Al máximo, Muro.")),
+      range ("Movimiento", u ("Cuánto puede llegar a moverse. Negativo: baja. Positivo: sube.")), attack ("Ataque", u ("Lo que tarda en llegar, en milisegundos reales.")), release (u ("Recuperación"), u ("Lo que tarda en volver, en milisegundos reales.")),
+      density ("Detalle", u ("Bajo: zonas anchas. Alto: resonancias finas.")), scLow ("Desde", u ("Lo que oye el detector empieza aquí.")), scHigh ("Hasta", u ("Lo que oye el detector acaba aquí.")),
+      drive ("Empuje", u ("Cuánto satura el Carácter. En Limpio no hace nada.")), scale ("Escala", u ("Multiplica todas las ganancias a la vez: 0 % es plano, 200 % el doble.")), output ("Salida", "Nivel final."), balance ("Balance", u ("Izquierda o derecha."))
+{
+    setWantsKeyboardFocus (true);
+    cardLayer.draw = [this] (juce::Graphics& g) { paintCard (g); };
+    cardLayer.click = [this] (juce::Point<int> c) { for (size_t i = 0; i < rows.size() && i < chosen.size(); ++i) if (rows[i].contains (c + card.getPosition())) { chosen[i] = ! chosen[i]; cardLayer.repaint(); } };
+    noteLayer.setInterceptsMouseClicks (false, false);
+    noteLayer.draw = [this] (juce::Graphics& g) { if (note.isEmpty()) return; const auto r = noteLayer.getLocalBounds().toFloat(); g.setColour (colours::ivory); g.fillRoundedRectangle (r, 16); g.setColour (colours::bg); g.setFont (font (14, true)); g.drawText (note, r, juce::Justification::centred); };
+    for (auto* c : std::initializer_list<juce::Component*> { &graph, &presets, &undo, &redo, &ab, &copyAb, &tracks, &bypass, &sketchB, &matchB, &holeB, &viewB, &autoB, &invertB, &phase, &resolution, &character, &drive, &scale, &output, &balance }) addAndMakeVisible (c);
+    addChildComponent (cardLayer); addChildComponent (noteLayer);
+    for (auto* c : std::initializer_list<juce::Component*> { &on, &remove, &zone, &delta, &shape, &place, &freq, &gain, &q, &slope, &mode, &range, &meter, &measureB, &relative, &below, &ext, &freeB, &react, &attack, &release, &density, &scLow, &scHigh, &applyB, &laterB, &closeB, &intensity }) addChildComponent (c);
+
+    phase.attach (p, ParamIDs::phase); resolution.attach (p, ParamIDs::resolution); character.attach (p, ParamIDs::character);
+    for (auto* k : { &drive, &scale, &output, &balance, &scLow, &scHigh }) k->setHorizontal();
+    drive.attach (p, ParamIDs::drive); scale.attach (p, ParamIDs::scale); output.attach (p, ParamIDs::output); balance.attach (p, ParamIDs::balance);
+
+    const auto button = [] (juce::TextButton& b, const char* text, const char* tip, std::function<void()> f) { b.setButtonText (u (text)); b.setTooltip (u (tip)); b.onClick = std::move (f); };
+    presets.setTextWhenNothingSelected ("Presets"); presets.onChange = [this] { presetChosen (presets.getSelectedId()); };
+    button (undo, "Deshacer", "Deshace el último cambio.", [this] { p.undo(); }); button (redo, "Rehacer", "Vuelve a hacer lo deshecho.", [this] { p.redo(); });
+    button (ab, "A | b", "Alterna entre dos juegos de ajustes.", [this] { p.switchSlot(); }); button (copyAb, "Copiar a B", "Copia los ajustes actuales al otro juego.", [this] { p.copyToOtherSlot(); });
+    button (tracks, "Pistas", "Ver y ecualizar desde aquí las demás pistas que tienen Matiz, o superponer su espectro para ver dónde chocan.", [this] { trackMenu(); });
+    button (viewB, "Vista", "Escala, analizador, teclado de notas y tamaño.", [this] { viewMenu(); });
+    button (sketchB, "Dibujar", "Dibuja la curva de un trazo y Matiz la convierte en bandas.", [this] { graph.sketching = sketchB.getToggleState(); }); sketchB.setClickingTogglesState (true); graph.onSketchDone = [this] { sketchB.setToggleState (false, juce::dontSendNotification); };
+    button (matchB, "Igualar", "Acerca el tono de esta pista al de una referencia: un archivo, la cadena lateral u otra pista.", [this] { matchMenu(); });
+    button (holeB, "Hacer hueco", "Escucha la pista de la cadena lateral (por ejemplo la voz) y propone bandas dinámicas para que esta no la tape.", [this] { holeOpen = ! holeOpen; holeHidden = ! holeOpen; layoutUnmask(); });
+    button (bypass, "Bypass", "Escucha la señal original, sin saltos ni cambio de latencia.", {}); bypass.setClickingTogglesState (true); bypassAtt = std::make_unique<ButtonAtt> (p.getState(), ParamIDs::bypass, bypass);
+    button (autoB, "Auto", "Autoganancia: compensa el volumen que añade o quita la curva. Se calcula de los ajustes, así que no se mueve con la música.", {}); autoB.setClickingTogglesState (true); autoAtt = std::make_unique<ButtonAtt> (p.getState(), ParamIDs::autoGain, autoB);
+    button (invertB, "Fase", "Invierte la polaridad de la salida.", {}); invertB.setClickingTogglesState (true); invertAtt = std::make_unique<ButtonAtt> (p.getState(), ParamIDs::invert, invertB);
+    button (on, "Activa", "Enciende o apaga la banda. También con Alt + clic en el punto.", {}); button (remove, "Borrar", "Borra la banda.", [this] { graph.deleteSelected(); });
+    button (zone, "Oír zona", "Mientras está encendido se oye solo la zona de esta banda.", [this] { p.soloDelta = false; p.soloBand = zone.getToggleState() ? band : -1; delta.setToggleState (false, juce::dontSendNotification); }); zone.setClickingTogglesState (true);
+    button (delta, "Oír cambio", "Se oye solo lo que esta banda añade o quita.", [this] { p.soloDelta = true; p.soloBand = delta.getToggleState() ? band : -1; zone.setToggleState (false, juce::dontSendNotification); }); delta.setClickingTogglesState (true);
+    button (measureB, "Medir", "Pone el umbral en el nivel habitual de esta zona, según lo que ha sonado hasta ahora.", [this] { if (band >= 0) { const float t = p.getEngine().uiTypical[(size_t) band].load(); if (t == 0) message ("Reproduce unos segundos y vuelve a pulsar Medir."); else p.setBand (band, fThresh, t); } });
+    button (relative, "Relativo", "El umbral se mide respecto al resto de la señal: funciona igual con la pista alta o baja.", {}); button (below, "Por debajo", "Actúa cuando el nivel cae por debajo del umbral, en vez de cuando lo supera.", {});
+    button (ext, "Oye la lateral", "Se mueve según la pista elegida en Cadena lateral de Logic.", {}); button (freeB, "Oye otra zona", "El detector escucha la zona que elijas en vez de la de la banda.", {});
+    button (applyB, "Aplicar", "Añade las bandas marcadas. Después las puedes retocar como cualquier otra.", [this]
+    {
+        std::vector<Proposal> l; for (size_t i = 0; i < p.unmasker.proposals.size(); ++i) if (i < chosen.size() && chosen[i]) l.push_back (p.unmasker.proposals[i]);
+        juce::Array<int> before, made; for (int b = 0; b < kBands; ++b) if (p.getBand (b, fOn) > 0.5f) before.add (b);
+        p.applyProposals (l); for (int b = 0; b < kBands; ++b) if (p.getBand (b, fOn) > 0.5f && ! before.contains (b)) made.add (b);
+        holeOpen = false; graph.ghosts.clear(); graph.select (made); layoutUnmask();
+    });
+    button (laterB, "Buscar otra vez", "Vuelve a escuchar, contando con las bandas que ya hay.", [this] { p.searchAgain(); chosen.clear(); graph.ghosts.clear(); layoutUnmask(); }); button (closeB, "Ocultar", "Cierra sin aplicar nada.", [this] { holeOpen = false; holeHidden = true; graph.ghosts.clear(); layoutUnmask(); });
+    intensity.selected = 1; intensity.onEdit = [this] (int i) { p.unmasker.intensity = i == 0 ? 0.6f : i == 1 ? 1.0f : 1.5f; if (p.unmasker.getState() == Unmasker::State::ready) { p.unmasker.analyse(); chosen.assign (p.unmasker.proposals.size(), true); } };
+
+    // Lo que se toca en el panel vale para todas las bandas seleccionadas
+    const auto ratio = [this] (BandField f, float lo, float hi) { return [this, f, lo, hi] (double a, double b) { if (a > 0) forOthers ([&] (int k) { p.setBand (k, f, juce::jlimit (lo, hi, (float) (p.getBand (k, f) * b / a))); }); }; };
+    const auto offset = [this] (BandField f, float lo, float hi) { return [this, f, lo, hi] (double a, double b) { forOthers ([&] (int k) { p.setBand (k, f, juce::jlimit (lo, hi, (float) (p.getBand (k, f) + b - a))); }); }; };
+    const auto same = [this] (BandField f) { return [this, f] (int v) { forOthers ([&] (int k) { p.setBand (k, f, (float) v); }); }; };
+    freq.onEdit = ratio (fHz, 10, 30000); gain.onEdit = offset (fGain, -30, 30); q.onEdit = ratio (fQ, 0.05f, 40); slope.onEdit = offset (fSlope, 6, 97); range.onEdit = offset (fRange, -30, 30); attack.onEdit = ratio (fAttack, 0.5f, 500); release.onEdit = ratio (fRelease, 5, 3000); density.onEdit = offset (fDensity, 0, 100);
+    place.onEdit = same (fPlace); react.onEdit = same (fReact); shape.onEdit = same (fShape);
+    mode.onEdit = [this] (int v)
+    {
+        // Al hacerla dinámica por primera vez sale con un punto de partida que ya actúa
+        auto list = graph.selection; for (int b : list) { p.setBand (b, fDyn, (float) v); if (v > 0 && p.getBand (b, fRange) == 0) { p.setBand (b, fRelative, 1); p.setBand (b, fThresh, v == 2 ? 7.0f : -12.0f); p.setBand (b, fRange, p.getBand (b, fGain) > 0 ? -p.getBand (b, fGain) : -5.0f); } }
+        refreshPanel();
+    };
+    graph.onSelection = [this] { refreshPanel(); };
+    seenPreset = p.getPresetVersion(); rebuildPresets(); if (seenPreset > 0) presets.setSelectedId (p.getCurrentProgram() + 1, juce::dontSendNotification);
+    refreshPanel();
+}
+
+MatizView::~MatizView() { p.soloBand = -1; }
+
+void MatizView::forOthers (const std::function<void (int)>& f) { for (int b : juce::Array<int> (graph.selection)) if (b != band) f (b); }
+
+void MatizView::refreshPanel()
+{
+    band = graph.selection.isEmpty() ? -1 : graph.selection[0]; const bool has = band >= 0; if (p.soloBand.load() >= 0 && p.soloBand.load() != band) { p.soloBand = -1; zone.setToggleState (false, juce::dontSendNotification); delta.setToggleState (false, juce::dontSendNotification); }
+    Knob* knobs[] = { &freq, &gain, &q, &slope, &range, &attack, &release, &density, &scLow, &scHigh }; const BandField kf[] = { fHz, fGain, fQ, fSlope, fRange, fAttack, fRelease, fDensity, fScLow, fScHigh };
+    bandAtts.clear(); for (auto* k : knobs) k->detach(); place.detach(); mode.detach(); react.detach(); shape.detach(); meter.setBand (nullptr, 0);
+    const auto x = has ? p.readBand (band) : Band(); const bool can = has && canBeDynamic (x.shape), dynOn = can && x.dyn != Dyn::off, spec = dynOn && x.dyn == Dyn::spectral;
+    for (auto* c : std::initializer_list<juce::Component*> { &on, &remove, &zone, &delta, &shape, &place, &freq, &gain, &q, &slope }) c->setVisible (has); mode.setVisible (can);
+    for (auto* c : std::initializer_list<juce::Component*> { &range, &meter, &measureB, &relative, &below, &ext, &attack, &release }) c->setVisible (dynOn); density.setVisible (spec); react.setVisible (dynOn && ! spec); freeB.setVisible (dynOn && ! spec); scLow.setVisible (dynOn && ! spec && x.freeSc); scHigh.setVisible (scLow.isVisible());
+    wasDyn = dynOn; wasSpec = spec; wasFree = x.freeSc; hadBand = has;
+    if (has)
+    {
+        for (int i = 0; i < 10; ++i) knobs[i]->attach (p, ParamIDs::band (band, kf[i])); place.attach (p, ParamIDs::band (band, fPlace)); mode.attach (p, ParamIDs::band (band, fDyn)); react.attach (p, ParamIDs::band (band, fReact)); shape.attach (p, ParamIDs::band (band, fShape)); meter.setBand (&p, band);
+        const std::pair<juce::TextButton*, BandField> bs[] = { { &on, fOn }, { &relative, fRelative }, { &below, fBelow }, { &ext, fExt }, { &freeB, fFree } };
+        for (auto& [b, f] : bs) { b->setClickingTogglesState (true); bandAtts.push_back (std::make_unique<ButtonAtt> (p.getState(), ParamIDs::band (band, f), *b)); }
+        gain.slider.setEnabled (hasGain (x.shape)); q.slider.setEnabled (x.shape != Shape::flatTilt);
+    }
+    resized(); repaint();
+}
+
+void MatizView::tick()
+{
+    // La cadena lateral trae otra pista y hay propuesta: se enseña sola, sin aplicar nada
+    const auto st = p.unmasker.getState(); if (st == Unmasker::State::ready && ! p.unmaskDone) { if (chosen.size() != p.unmasker.proposals.size()) chosen.assign (p.unmasker.proposals.size(), true); if (! holeOpen && ! holeHidden) { holeOpen = true; layoutUnmask(); } }
+    graph.ghosts.clear(); if (holeOpen && st == Unmasker::State::ready && ! p.unmaskDone) for (size_t i = 0; i < p.unmasker.proposals.size(); ++i) if (chosen[i]) graph.ghosts.push_back (p.unmasker.proposals[i]);
+    holeB.setToggleState (holeOpen, juce::dontSendNotification);
+    if (graph.compareWith != nullptr && ! MatizProcessor::others (&p).contains (graph.compareWith)) graph.compareWith = nullptr;
+    graph.tick(); if (meter.isVisible()) meter.repaint();
+    for (int c = 0; c < 2; ++c) { const float v = p.getEngine().uiPeak[c].load(), db = juce::Decibels::gainToDecibels (v, -80.0f); level[(size_t) c] = db; hold[(size_t) c] = juce::jmax (hold[(size_t) c], db); } repaint (meterBox);
+    const auto set = [] (juce::TextButton& b, const juce::String& t) { if (b.getButtonText() != t) b.setButtonText (t); };
+    set (ab, p.getSlot() == 0 ? "A | b" : "a | B"); set (copyAb, p.getSlot() == 0 ? "Copiar a B" : "Copiar a A"); set (tracks, &p == &editor.own ? juce::String ("Pistas") : p.displayName()); tracks.setToggleState (&p != &editor.own, juce::dontSendNotification);
+    set (autoB, p.getParam (ParamIDs::autoGain) > 0.5f ? "Auto " + juce::String (p.getEngine().uiAutoGain.load(), 1) : juce::String ("Auto")); undo.setEnabled (p.canUndo()); redo.setEnabled (p.canRedo());
+    const bool lin = p.getParam (ParamIDs::phase) > 1.5f; if (resolution.isVisible() != lin) { resolution.setVisible (lin); repaint(); }
+    if (band >= 0)
+    {
+        const auto x = p.readBand (band); const bool can = canBeDynamic (x.shape), d = can && x.dyn != Dyn::off; if (d != wasDyn || (d && x.dyn == Dyn::spectral) != wasSpec || x.freeSc != wasFree || can != mode.isVisible() || hasGain (x.shape) != gain.slider.isEnabled()) refreshPanel();
+        const auto col = hueFor (x.freq); for (auto* k : { &freq, &gain, &q, &slope, &range, &attack, &release, &density }) k->setAccent (col); for (auto* s : { &place, &mode, &react }) if (s->accent != col) { s->accent = col; s->repaint(); } if (shape.accent != col) { shape.accent = col; shape.repaint(); } meter.accent = col;
+        set (ext, x.external && ! p.getEngine().scActive.load() ? u ("Lateral: sin señal") : u ("Oye la lateral"));
+    }
+    if (noteTicks > 0 && --noteTicks == 0) { note.clear(); noteLayer.setVisible (false); }
+    if (holeOpen) { if ((int) rows.size() != (st == Unmasker::State::ready && ! p.unmaskDone ? (int) p.unmasker.proposals.size() : 0)) layoutUnmask(); cardLayer.repaint(); }
+    if (p.getPresetVersion() != seenPreset) { seenPreset = p.getPresetVersion(); userSelected = -1; rebuildPresets(); presets.setSelectedId (p.getCurrentProgram() + 1, juce::dontSendNotification); graph.select ({}); }
+}
+
+juce::String MatizView::unmaskText() const
+{
+    if (! p.sidechainOn() || p.unmasker.getState() == Unmasker::State::waiting) return u ("Pon Matiz en la pista que debe ceder (la guitarra) y elige la que quieres que se oiga (la voz) en Cadena lateral, arriba a la derecha de la ventana. Luego dale a reproducir.");
+    switch (p.unmasker.getState())
+    {
+        case Unmasker::State::copy: return u ("Por la cadena lateral llega esta misma pista, no otra. Elige la voz, o la pista que quieras destacar, en Cadena lateral.");
+        case Unmasker::State::listening: return u ("Escuchando las dos pistas a la vez… ") + juce::String (juce::roundToInt (p.unmasker.progress() * 100)) + " %";
+        case Unmasker::State::nothing: return u ("No se tapan: no hace falta tocar nada.");
+        default: return p.unmaskDone ? u ("Propuesta aplicada. Solo actúa cuando suena la otra pista.") : u ("Aquí es donde esta pista tapa a la otra. Cederá solo cuando suene:");
+    }
+}
+
+void MatizView::layoutUnmask()
+{
+    const bool ready = holeOpen && p.unmasker.getState() == Unmasker::State::ready && ! p.unmaskDone; applyB.setVisible (ready); intensity.setVisible (ready); laterB.setVisible (holeOpen); closeB.setVisible (holeOpen); cardLayer.setVisible (holeOpen); cardLayer.toFront (false);
+    if (holeOpen) for (auto* c : std::initializer_list<juce::Component*> { &applyB, &laterB, &closeB, &intensity }) c->toFront (false);
+    resized(); repaint();
+}
+
+void MatizView::message (const juce::String& t) { note = t; noteTicks = 150; const int w = juce::GlyphArrangement::getStringWidthInt (font (14, true), t) + 44; noteLayer.setBounds (juce::Rectangle<int> (w, 32).withCentre ({ graph.getBounds().getCentreX(), graph.getY() + 30 })); noteLayer.setVisible (true); noteLayer.toFront (false); noteLayer.repaint(); }
+
+void MatizView::paint (juce::Graphics& g)
+{
+    g.fillAll (colours::bg);
+    juce::ColourGradient grad (hueFor (30), 18, 0, hueFor (16000), 92, 0, false); for (int i = 1; i < 6; ++i) grad.addColour (i / 6.0, hueFor (30 * std::pow (16000.0 / 30, i / 6.0)));
+    g.setGradientFill (grad); g.setFont (font (27, true)); g.drawText ("Matiz", 18, 10, 90, 34, juce::Justification::centredLeft);
+    const auto pan = [&] (juce::Rectangle<int> r) { g.setColour (colours::panel); g.fillRoundedRectangle (r.toFloat(), 12); };
+    if (band >= 0) { pan ({ 16, 512, 566, 206 }); if (mode.isVisible()) pan ({ 592, 512, 632, 206 }); g.setColour (hueFor (p.getBand (band, fHz))); g.fillEllipse (30, 524, 26, 26); g.setColour (colours::bg); g.setFont (font (14, true)); g.drawText (juce::String (band + 1), 30, 524, 26, 26, juce::Justification::centred);
+        if (graph.selection.size() > 1) { g.setColour (colours::muted); g.setFont (font (13)); g.drawText ("+" + juce::String (graph.selection.size() - 1), 60, 524, 30, 26, juce::Justification::centredLeft); }
+        if (mode.isVisible() && ! wasDyn) { g.setColour (colours::dim); g.setFont (font (14)); g.drawFittedText (u ("Banda fija. Elige Dinámica para que se mueva con el nivel, o Espectral para que solo baje lo que sobresale dentro de ella."), 640, 570, 536, 100, juce::Justification::centred, 3); } }
+    else
+    {
+        pan ({ 16, 512, 1208, 206 }); g.setColour (colours::text); g.setFont (font (17, true)); g.drawText (u ("Doble clic en la gráfica para crear una banda"), 16, 548, 1208, 26, juce::Justification::centred);
+        g.setColour (colours::muted); g.setFont (font (14)); const char* tips2[] = { "Con Alt sale dinámica. Arrastra el punto para afinar, la rueda cambia el ancho y Alt + arrastrar cambia cuánto se mueve.", "Acércate a un pico del espectro y arrástralo hacia abajo para quitarlo.", "Arrastra sobre el fondo para seleccionar varias. Clic derecho para ver todo lo demás." };
+        for (int i = 0; i < 3; ++i) g.drawText (u (tips2[i]), 16, 584 + i * 26, 1208, 22, juce::Justification::centred);
+    }
+    // Medidor de salida
+    { auto m = meterBox.toFloat(); g.setColour (colours::well); g.fillRoundedRectangle (m, 8); const auto y = [&] (float db) { return juce::jmap (juce::jlimit (-60.0f, 0.0f, db), -60.0f, 0.0f, m.getBottom() - 6, m.getY() + 26); };
+      for (int c = 0; c < 2; ++c) { const float x = m.getX() + 9 + 15.0f * (float) c; g.setColour (colours::line); g.fillRoundedRectangle (x, y (0), 11, y (-60) - y (0), 3); g.setGradientFill ({ colours::warn, 0, y (0), hueFor (500), 0, y (-18), false }); if (level[(size_t) c] > -60) g.fillRoundedRectangle (x, y (level[(size_t) c]), 11, y (-60) - y (level[(size_t) c]), 3); }
+      const float h = juce::jmax (hold[0], hold[1]); g.setColour (h > 0 ? colours::warn : colours::text); g.setFont (font (12, true)); g.drawText (h <= -79 ? juce::String ("-") : juce::String (h, 1), m.removeFromTop (24), juce::Justification::centred); }
+}
+
+void MatizView::resized()
+{
+    presets.setBounds (110, 13, 226, 30); undo.setBounds (346, 13, 82, 30); redo.setBounds (432, 13, 76, 30); ab.setBounds (518, 13, 54, 30); copyAb.setBounds (576, 13, 92, 30); tracks.setBounds (678, 13, 98, 30);
+    resolution.setBounds (0, 0, 0, 0); phase.setBounds (868, 13, 262, 30); bypass.setBounds (1140, 13, 84, 30); viewB.setBounds (786, 13, 72, 30);
+    graph.setBounds (16, 54, 1158, 450); meterBox = { 1182, 54, 42, 430 }; resolution.setBounds (900, 64, 230, 26);
+    on.setBounds (92, 524, 70, 26); zone.setBounds (170, 524, 84, 26); delta.setBounds (260, 524, 94, 26); place.setBounds (362, 524, 210, 26);
+    shape.setBounds (28, 562, 200, 104); remove.setBounds (28, 678, 200, 28); int x = 236; for (auto* k : { &freq, &gain, &q, &slope }) { k->setBounds (x, 574, 84, 126); x += 85; }
+    mode.setBounds (606, 524, 272, 26); relative.setBounds (888, 524, 76, 26); below.setBounds (970, 524, 92, 26); ext.setBounds (1068, 524, 146, 26);
+    range.setBounds (602, 574, 88, 126); attack.setBounds (692, 574, 84, 126); release.setBounds (778, 574, 100, 126); density.setBounds (884, 574, 84, 126);
+    const int mx = density.isVisible() ? 978 : 890; meter.setBounds (mx, 562, 1212 - mx - 74, 42); measureB.setBounds (1144, 574, 68, 26); react.setBounds (890, 614, 322, 26); freeB.setBounds (890, 660, 104, 28); scLow.setBounds (1002, 652, 106, 40); scHigh.setBounds (1110, 652, 106, 40);
+    for (auto* k : { &scLow, &scHigh }) k->slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 56, 18);
+    sketchB.setBounds (16, 733, 84, 32); matchB.setBounds (106, 733, 82, 32); holeB.setBounds (194, 733, 116, 32); character.setBounds (334, 733, 204, 32); drive.setBounds (546, 728, 130, 40); scale.setBounds (686, 728, 130, 40); balance.setBounds (826, 728, 126, 40); output.setBounds (962, 728, 140, 40); autoB.setBounds (1108, 733, 66, 32); invertB.setBounds (1178, 733, 46, 32);
+    const int n = p.unmasker.getState() == Unmasker::State::ready && ! p.unmaskDone ? (int) p.unmasker.proposals.size() : 0; card = holeOpen ? juce::Rectangle<int> (30, 68, 400, n > 0 ? 152 + n * 30 : 140) : juce::Rectangle<int>();
+    rows.clear(); for (int i = 0; i < n; ++i) rows.push_back ({ card.getX() + 12, card.getY() + 62 + i * 30, card.getWidth() - 24, 28 });
+    auto foot = card.reduced (14).removeFromBottom (28); intensity.setBounds (card.getX() + 14, foot.getY() - 38, card.getWidth() - 28, 28); if (n > 0) { applyB.setBounds (foot.removeFromLeft (110)); foot.removeFromLeft (8); } laterB.setBounds (foot.removeFromLeft (138)); foot.removeFromLeft (8); closeB.setBounds (foot.removeFromLeft (90)); cardLayer.setBounds (card);
+}
+
+void MatizView::paintCard (juce::Graphics& g)
+{
+    const auto b = cardLayer.getLocalBounds().toFloat(); g.setColour (colours::panel.withAlpha (0.97f)); g.fillRoundedRectangle (b, 12); g.setColour (colours::side.withAlpha (0.7f)); g.drawRoundedRectangle (b.reduced (0.6f), 12, 1.2f);
+    g.setColour (colours::text); g.setFont (font (16, true)); g.drawText ("Hacer hueco", 14, 8, 200, 22, juce::Justification::centredLeft);
+    g.setColour (colours::muted); g.setFont (font (13)); g.drawFittedText (unmaskText(), 14, 30, card.getWidth() - 28, rows.empty() ? 62 : 32, juce::Justification::topLeft, 4, 1.0f);
+    for (size_t i = 0; i < rows.size() && i < p.unmasker.proposals.size() && i < chosen.size(); ++i)
+    {
+        const auto r = rows[i].translated (-card.getX(), -card.getY()); const auto& q = p.unmasker.proposals[i]; g.setColour (colours::well); g.fillRoundedRectangle (r.toFloat(), 7);
+        const auto box = juce::Rectangle<float> (15, 15).withCentre ({ (float) r.getX() + 16, (float) r.getCentreY() }); g.setColour (colours::side); if (chosen[i]) { g.fillRoundedRectangle (box, 4); g.setColour (colours::bg); g.setFont (font (12, true)); g.drawText (juce::String ((int) i + 1), box, juce::Justification::centred); } else g.drawRoundedRectangle (box, 4, 1.2f);
+        g.setColour (chosen[i] ? colours::text : colours::dim); g.setFont (font (13, true)); g.drawText (hzText (q.freq), r.getX() + 32, r.getY(), 76, r.getHeight(), juce::Justification::centredLeft); g.drawText (signedDb (q.range), r.getX() + 108, r.getY(), 64, r.getHeight(), juce::Justification::centredLeft);
+        g.setFont (font (13)); g.setColour (colours::muted); g.drawText ("tapada " + juce::String (juce::roundToInt (q.maskedBefore)) + u (" % → ") + juce::String (juce::roundToInt (q.maskedAfter)) + " %", r.withTrimmedLeft (176), juce::Justification::centredLeft);
+    }
+}
+
+void MatizView::mouseDown (const juce::MouseEvent& e) { if (meterBox.contains (e.getPosition())) hold = { -80, -80 }; }
+
+bool MatizView::keyPressed (const juce::KeyPress& k)
+{
+    const auto m = k.getModifiers(); const int c = juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) k.getKeyCode());
+    if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { if (graph.selection.isEmpty()) return false; graph.deleteSelected(); return true; }
+    if (k == juce::KeyPress::escapeKey) { graph.select ({}); return true; }
+    if (! m.isCommandDown()) return false;
+    if (c == 'z') { if (m.isShiftDown()) p.redo(); else p.undo(); return true; } if (c == 'c') { graph.copyBands(); return true; } if (c == 'v') { graph.pasteBands(); return true; }
+    if (c == 'a') { juce::Array<int> s; for (int b = 0; b < kBands; ++b) if (p.getBand (b, fOn) > 0.5f) s.add (b); graph.select (s); return true; }
+    return false;
+}
+
+//============================================================================== Menús
+void MatizView::viewMenu()
+{
+    juce::PopupMenu m, a, r; const juce::Component::SafePointer<MatizView> s (this);
+    const auto opt = [&] (juce::PopupMenu& to, const juce::String& t, const char* k, float v, float def) { to.addItem (t, true, std::abs (graph.opt (k, def) - v) < 0.01f, [s, k, v] { if (s != nullptr) { s->graph.setOpt (k, v); s->graph.resized(); } }); };
+    const auto flip = [&] (juce::PopupMenu& to, const juce::String& t, const char* k, float def) { const bool on2 = graph.opt (k, def) > 0.5f; to.addItem (t, true, on2, [s, k, on2] { if (s != nullptr) { s->graph.setOpt (k, on2 ? 0.0f : 1.0f); s->graph.resized(); } }); };
+    m.addSectionHeader ("Escala de la curva"); for (int d : { 3, 6, 12, 30 }) opt (m, u ("± ") + juce::String (d) + " dB", "range", (float) d, 12);
+    m.addSectionHeader ("Analizador"); flip (m, "Entrada", "showPre", 1); flip (m, "Salida", "showPost", 1); flip (m, "Cadena lateral y choques", "showSide", 1); flip (m, "Agarrar picos del espectro", "grab", 1); m.addItem ("Congelar", true, p.frozen, [s] { if (s != nullptr) s->p.frozen = ! s->p.frozen; });
+    juce::PopupMenu sp, fl, ti; for (auto& [t, v] : { std::pair<const char*, float> { "Lenta", 0.15f }, { "Media", 0.5f }, { "Rápida", 1.0f } }) sp.addItem (u (t), true, std::abs (p.speed - v) < 0.01f, [s, v = v] { if (s != nullptr) s->p.speed = v; });
+    for (int f : { 60, 90, 120 }) opt (fl, juce::String (f) + " dB", "floor", (float) f, 90); for (float t : { 0.0f, 3.0f, 4.5f, 6.0f }) opt (ti, juce::String (t, 1) + " dB/oct", "tilt", t, 4.5f); m.addSubMenu ("Velocidad", sp); m.addSubMenu ("Rango", fl); m.addSubMenu (u ("Inclinación"), ti);
+    m.addSeparator(); flip (m, "Teclado de notas (ajusta las bandas a notas)", "keys", 0); m.addItem (u ("Q analógico: la campana se estrecha al subirla"), true, p.getParam (ParamIDs::qLink) > 0.5f, [s] { if (s != nullptr) s->p.setParam (ParamIDs::qLink, s->p.getParam (ParamIDs::qLink) > 0.5f ? 0.0f : 1.0f); });
+    m.addSectionHeader (u ("Tamaño")); for (int z : { 75, 100, 125, 150 }) m.addItem (juce::String (z) + " %", [s, z] { if (s != nullptr) s->editor.setSize (MatizEditor::W * z / 100, MatizEditor::H * z / 100); });
+    m.addItem ("Llenar la pantalla", [s] { if (s == nullptr) return; if (const auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (s->getScreenBounds())) { const double k = juce::jmin (2.0, (d->userBounds.getWidth() - 20.0) / MatizEditor::W, (d->userBounds.getHeight() - 90.0) / MatizEditor::H); s->editor.setSize (juce::roundToInt (MatizEditor::W * k), juce::roundToInt (MatizEditor::H * k)); } });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (viewB).withParentComponent (&editor));
+}
+
+void MatizView::trackMenu()
+{
+    juce::PopupMenu m; const juce::Component::SafePointer<MatizView> s (this); auto* e = &editor; const auto list = MatizProcessor::others (&editor.own); m.addSectionHeader (u ("Ecualizar desde aquí")); m.addItem ("Esta pista (" + editor.own.displayName() + ")", true, &p == &editor.own, [e] { e->show (&e->own); });
+    for (auto* o : list) m.addItem (o->displayName(), true, &p == o, [e, o] { if (MatizProcessor::others (nullptr).contains (o)) e->show (o); });
+    if (list.isEmpty()) m.addItem ("No hay otras pistas con Matiz abiertas", false, false, [] {});
+    m.addSectionHeader (u ("Superponer su espectro")); m.addItem ("Ninguna", true, graph.compareWith == nullptr, [s] { if (s != nullptr) s->graph.compareWith = nullptr; });
+    for (auto* o : MatizProcessor::others (&p)) m.addItem (o->displayName(), true, graph.compareWith == o, [s, o] { if (s != nullptr && MatizProcessor::others (nullptr).contains (o)) s->graph.compareWith = o; });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (tracks).withParentComponent (&editor));
+}
+
+void MatizView::matchMenu()
+{
+    juce::PopupMenu m; const juce::Component::SafePointer<MatizView> s (this);
+    const auto go = [s] (const std::array<float, kGrid>& ref) { if (s == nullptr) return; juce::Array<int> was, made; for (int b = 0; b < kBands; ++b) if (s->p.getBand (b, fOn) > 0.5f) was.add (b); const int n = s->p.matchTo (ref, 8); if (n < 0) { s->message (u ("Reproduce esta pista unos segundos y vuelve a intentarlo.")); return; } if (n == 0) { s->message ("El tono ya es parecido: no hace falta cambiar nada."); return; } for (int b = 0; b < kBands; ++b) if (s->p.getBand (b, fOn) > 0.5f && ! was.contains (b)) made.add (b); s->graph.select (made); s->message (u ("Listo: ") + juce::String (n) + u (" bandas. Con Escala decides cuánto.")); };
+    m.addSectionHeader (u ("Acercar el tono de esta pista a…")); 
+    m.addItem ("Un archivo de audio", [s, go] { if (s == nullptr) return; s->chooser = std::make_unique<juce::FileChooser> ("Referencia", juce::File(), "*.wav;*.aif;*.aiff;*.mp3;*.m4a;*.flac;*.caf"); s->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [s, go] (const juce::FileChooser& c) { if (s == nullptr || c.getResult() == juce::File()) return; std::array<float, kGrid> r; if (MatizProcessor::averageFile (c.getResult(), r)) go (r); else s->message ("No se ha podido leer ese archivo."); }); });
+    m.addItem ("La cadena lateral", p.sidechainOn() && p.side.seconds > 2, false, [s, go] { if (s != nullptr) go (MatizProcessor::average (s->p.side)); });
+    for (auto* o : MatizProcessor::others (&p)) m.addItem ("Pista: " + o->displayName(), o->post.seconds > 2, false, [o, go] { if (MatizProcessor::others (nullptr).contains (o)) go (MatizProcessor::average (o->post)); });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (matchB).withParentComponent (&editor));
+}
+
+void MatizView::rebuildPresets()
+{
+    presets.clear (juce::dontSendNotification); presets.addSectionHeading (u ("De fábrica")); for (int i = 0; i < p.getNumPrograms(); ++i) presets.addItem (p.getProgramName (i), i + 1);
+    userFiles = MatizProcessor::getUserPresets(); if (! userFiles.isEmpty()) { presets.addSeparator(); presets.addSectionHeading ("Mis presets"); for (int i = 0; i < userFiles.size(); ++i) presets.addItem (userFiles[i].getFileNameWithoutExtension(), userBase + i); }
+    presets.addSeparator(); presets.addItem (u ("Guardar ajustes actuales…"), saveId); if (juce::isPositiveAndBelow (userSelected, userFiles.size())) presets.addItem (u ("Mover a la papelera «") + userFiles[userSelected].getFileNameWithoutExtension() + u ("»"), deleteId);
+}
+void MatizView::presetChosen (int id)
+{
+    if (id <= 0) return; if (id <= p.getNumPrograms()) { p.setCurrentProgram (id - 1); return; }
+    if (id >= userBase && id < userBase + userFiles.size()) { userSelected = id - userBase; graph.select ({}); p.loadUserPreset (userFiles[userSelected]); rebuildPresets(); presets.setSelectedId (id, juce::dontSendNotification); return; }
+    if (id == deleteId && juce::isPositiveAndBelow (userSelected, userFiles.size())) { userFiles[userSelected].moveToTrash(); userSelected = -1; }
+    rebuildPresets(); if (userSelected >= 0) presets.setSelectedId (userBase + userSelected, juce::dontSendNotification); else presets.setText ("Presets", juce::dontSendNotification); if (id == saveId) askPresetName();
+}
+void MatizView::askPresetName()
+{
+    auto* w = new juce::AlertWindow ("Guardar preset", "Nombre:", juce::MessageBoxIconType::NoIcon, &editor); w->setLookAndFeel (&getLookAndFeel()); w->addTextEditor ("name", {}, {}); w->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey)); w->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MatizView> s (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([s, w] (int r)
+    {
+        const auto name = w->getTextEditorContents ("name").trim(); w->setLookAndFeel (nullptr); if (s == nullptr || r != 1 || ! s->p.saveUserPreset (name)) return;
+        s->userFiles = MatizProcessor::getUserPresets(); s->userSelected = -1; for (int i = 0; i < s->userFiles.size(); ++i) if (s->userFiles[i].getFileNameWithoutExtension() == juce::File::createLegalFileName (name)) s->userSelected = i;
+        s->rebuildPresets(); s->presets.setSelectedId (userBase + s->userSelected, juce::dontSendNotification);
+    }), true);
+}
+
+//==============================================================================
+MatizEditor::MatizEditor (MatizProcessor& proc) : AudioProcessorEditor (&proc), own (proc)
+{
+    setLookAndFeel (&lnf); view = std::make_unique<MatizView> (own, *this); addAndMakeVisible (*view); MatizProcessor::watchers().add (this);
+    setResizable (true, true); getConstrainer()->setFixedAspectRatio ((double) W / H); setResizeLimits (W * 6 / 10, H * 6 / 10, W * 2, H * 2);
+    if (own.viewW >= W * 6 / 10) setSize (own.viewW, own.viewH); else setSize (W, H);
+    startTimerHz (30);
+}
+MatizEditor::~MatizEditor() { stopTimer(); MatizProcessor::watchers().remove (this); view.reset(); setLookAndFeel (nullptr); }
+void MatizEditor::resized() { own.viewW = getWidth(); own.viewH = getHeight(); if (view != nullptr) { view->setBounds (0, 0, W, H); view->setTransform (juce::AffineTransform::scale ((float) getWidth() / W, (float) getHeight() / H)); } }
+void MatizEditor::show (MatizProcessor* target)
+{
+    juce::Component::SafePointer<MatizEditor> s (this);
+    juce::MessageManager::callAsync ([s, target] { if (s != nullptr) s->showNow (target); });
+}
+void MatizEditor::showNow (MatizProcessor* target)
+{
+    if (! MatizProcessor::others (nullptr).contains (target)) return;
+    view.reset(); view = std::make_unique<MatizView> (*target, *this); addAndMakeVisible (*view); resized();
+}
+void MatizEditor::processorGoing (MatizProcessor* gone)
+{
+    if (view == nullptr) return; if (view->graph.compareWith == gone) view->graph.compareWith = nullptr;
+    if (&view->p == gone) { view.reset(); if (gone != &own) { view = std::make_unique<MatizView> (own, *this); addAndMakeVisible (*view); resized(); } }
+}

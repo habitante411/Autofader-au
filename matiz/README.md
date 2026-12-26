@@ -1,0 +1,19 @@
+# Matiz
+
+EQ dinámico y espectral (AU para Logic Pro). JUCE 8; el motor no tiene dependencias. Diseño y código propios.
+
+- **24 bandas**, 10 formas, pendiente continua de 6 a 96 dB/oct y corte «Muro». Estéreo, I, D, M o S por banda.
+- **Latencia cero**: polos por respuesta al impulso y numerador ajustado al módulo analógico, sin el estrechamiento en agudos de la bilineal.
+- **Fase natural** (768 muestras a 48 kHz) y **lineal** (1536 a 8704): FIR renovado cada 512 muestras a partir de la respuesta analógica. La dinámica funciona en los tres modos.
+- **Dinámica por banda**: ataque y recuperación en ms reales, umbral fijo o relativo, por encima o por debajo, reacción a ataques o a cuerpo, detector libre y cadena lateral.
+- **Espectral por banda**: solo se mueve lo que sobresale. Sin latencia en modo Latencia cero.
+- **Hacer hueco**: compara la pista con la de la cadena lateral, calcula dónde la tapa y propone bandas dinámicas. No aplica nada sin confirmar. Reconoce cuando Logic manda una copia de la propia pista.
+- Dibujar curva, igualar a referencia (archivo, cadena lateral u otra pista), agarrar picos, ver y editar otras instancias, A/B, deshacer, autoganancia fija, escala y carácter x4.
+
+No incluye formatos inmersivos (más de 2 canales) ni MIDI Learn propio (Logic ya asigna controladores a cualquier parámetro).
+
+`Source/dsp/Filters.h` diseña los filtros, `Engine.h` es el motor, `Assist.h` las ayudas. Solo motor y sus pruebas, sin JUCE:
+
+    cmake -B build -DMATIZ_ENGINE_ONLY=ON && cmake --build build && ctest --test-dir build -j4
+
+La CI (`.github/workflows/matiz.yml`) compila en macOS, pasa las pruebas y `auval -strict`, y publica la release `matiz-latest`.
