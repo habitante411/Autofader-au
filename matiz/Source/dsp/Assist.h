@@ -189,7 +189,8 @@ public:
             for (const auto& fr : need) if (fr[(size_t) mid] > 0.5f) { d += fr[(size_t) mid]; ++dn; }
             const double width = std::max (0.5, (hi - lo + 1) / 5.0);
             Proposal p; p.freq = (float) std::exp2 (cf / cw); p.q = (float) std::clamp (1 / (std::exp2 (width / 2) - std::exp2 (-width / 2)), 0.7, 3.0);
-            p.range = (float) -std::clamp ((0.55 * (dn > 0 ? d / dn : 0) + 1) * intensity, 1.5, 8.0);
+            // En los graves se cede menos: ahí está el cuerpo de esta pista.
+            p.range = (float) -std::max (1.5, std::min (0.55 * (dn > 0 ? d / dn : 0) + 1, 6.0) * intensity * std::min (1.0, importance (mid) + 0.1));
             // Umbral: por debajo del nivel normal de la otra pista en esa zona, para que ceda cuando suena y suelte cuando calla.
             std::vector<double> lev; for (const auto& V : other) lev.push_back (detector (V, p.freq, p.q));
             std::sort (lev.begin(), lev.end()); p.threshold = (float) std::clamp (lev[(size_t) (lev.size() * 0.35)] - 3, -78.0, 0.0);

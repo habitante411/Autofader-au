@@ -66,7 +66,7 @@ void LookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, 
 Knob::Knob (juce::String n, juce::String tip) : name (std::move (n))
 {
     slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag); slider.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
-    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 84, 18); slider.setTooltip (tip); slider.setColour (juce::Slider::rotarySliderFillColourId, colours::ivory); slider.setScrollWheelEnabled (true);
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 84, 18); slider.setTooltip (tip); slider.setColour (juce::Slider::rotarySliderFillColourId, colours::ivory); slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     slider.onValueChange = [this] { const double v = slider.getValue(), w = last; last = v; if (onEdit != nullptr && (slider.isMouseButtonDown() || slider.isMouseOverOrDragging() || slider.hasKeyboardFocus (true))) onEdit (w, v); };
     addAndMakeVisible (slider);
 }
@@ -90,19 +90,25 @@ void Segmented::attach (MatizProcessor& p, const juce::String& id)
 {
     att = std::make_unique<juce::ParameterAttachment> (*p.getState().getParameter (id), [this] (float v) { selected = juce::roundToInt (v); repaint(); }, nullptr); att->sendInitialUpdate();
 }
+juce::Rectangle<float> Segmented::cell (int i) const
+{
+    const auto b = getLocalBounds().toFloat().reduced (0.5f); float total = 0, before = 0, mine = 0;
+    for (int k = 0; k < labels.size(); ++k) { const float w = juce::GlyphArrangement::getStringWidth (font (13, true), labels[k]) + 16; if (k < i) before += w; if (k == i) mine = w; total += w; }
+    const float k = b.getWidth() / juce::jmax (1.0f, total); return b.withX (b.getX() + before * k).withWidth (mine * k);
+}
 void Segmented::paint (juce::Graphics& g)
 {
     const auto b = getLocalBounds().toFloat().reduced (0.5f); const float rad = juce::jmin (13.0f, b.getHeight() * 0.5f); g.setColour (colours::well); g.fillRoundedRectangle (b, rad); g.setColour (colours::line); g.drawRoundedRectangle (b, rad, 1);
-    const float w = b.getWidth() / (float) labels.size(); g.setFont (font (13, true));
+    g.setFont (font (13, true));
     for (int i = 0; i < labels.size(); ++i)
     {
-        const auto r = b.withX (b.getX() + w * (float) i).withWidth (w).reduced (2.5f); if (i == selected) { g.setColour (accent); g.fillRoundedRectangle (r, rad - 2.5f); }
+        const auto r = cell (i).reduced (2.5f); if (i == selected) { g.setColour (accent); g.fillRoundedRectangle (r, rad - 2.5f); }
         g.setColour (i == selected ? colours::bg : colours::muted); g.drawFittedText (labels[i], r.toNearestInt(), juce::Justification::centred, 1, 0.85f);
     }
 }
 void Segmented::mouseDown (const juce::MouseEvent& e)
 {
-    const int i = juce::jlimit (0, labels.size() - 1, e.x * labels.size() / juce::jmax (1, getWidth())); selected = i; repaint();
+    int i = 0; while (i + 1 < labels.size() && e.position.x > cell (i).getRight()) ++i; selected = i; repaint();
     if (att != nullptr) att->setValueAsCompleteGesture ((float) i);
     if (onEdit != nullptr) onEdit (i);
 }
@@ -277,7 +283,7 @@ void Graph::paint (juce::Graphics& g)
     for (size_t i = 0; i < ghosts.size(); ++i)
     {
         const auto& q = ghosts[i]; Band b; b.freq = q.freq; b.q = q.q; b.gain = q.range; const auto y = curveOf (b, 0); g.setColour (colours::side.withAlpha ((int) i == ghostHover ? 0.5f : 0.25f)); g.fillPath (between (y, zero)); g.setColour (colours::side); g.strokePath (pathOf (y), juce::PathStrokeType (1.4f));
-        const auto c = juce::Point<float> (xFor (q.freq), yFor (q.range)); g.drawEllipse (juce::Rectangle<float> (20, 20).withCentre (c), 1.6f); g.setFont (font (12, true)); g.drawText (juce::String ((int) i + 1), juce::Rectangle<float> (20, 20).withCentre (c), juce::Justification::centred);
+        const auto c = juce::Point<float> (xFor (q.freq), yFor (q.range)); g.setColour (colours::well); g.fillEllipse (juce::Rectangle<float> (20, 20).withCentre (c)); g.setColour (colours::side); g.drawEllipse (juce::Rectangle<float> (20, 20).withCentre (c), 1.6f); g.setFont (font (12, true)); g.drawText (juce::String ((int) i + 1), juce::Rectangle<float> (20, 20).withCentre (c), juce::Justification::centred);
     }
     g.restoreState();
 
@@ -497,6 +503,7 @@ MatizView::MatizView (MatizProcessor& shown, MatizEditor& ed)
         holeOpen = false; graph.ghosts.clear(); graph.select (made); layoutUnmask();
     });
     button (laterB, "Buscar otra vez", "Vuelve a escuchar, contando con las bandas que ya hay.", [this] { p.searchAgain(); chosen.clear(); graph.ghosts.clear(); layoutUnmask(); }); button (closeB, "Ocultar", "Cierra sin aplicar nada.", [this] { holeOpen = false; holeHidden = true; graph.ghosts.clear(); layoutUnmask(); });
+    applyB.setColour (juce::TextButton::buttonColourId, colours::side); applyB.setColour (juce::TextButton::textColourOffId, colours::bg);
     intensity.selected = 1; intensity.onEdit = [this] (int i) { p.unmasker.intensity = i == 0 ? 0.6f : i == 1 ? 1.0f : 1.5f; if (p.unmasker.getState() == Unmasker::State::ready) { p.unmasker.analyse(); chosen.assign (p.unmasker.proposals.size(), true); } };
 
     // Lo que se toca en el panel vale para todas las bandas seleccionadas

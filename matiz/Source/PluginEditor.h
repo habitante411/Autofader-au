@@ -48,6 +48,7 @@ public:
     std::function<void (int)> onEdit; juce::Colour accent = colours::ivory;
     juce::StringArray labels; int selected = 0;
 private:
+    juce::Rectangle<float> cell (int) const; // cada opción ocupa según su texto
     std::unique_ptr<juce::ParameterAttachment> att;
 };
 

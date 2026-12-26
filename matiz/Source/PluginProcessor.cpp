@@ -3,7 +3,7 @@
 using namespace matiz;
 
 //============================================================================== Texto
-juce::String hzText (double f) { return f >= 1000 ? juce::String (f / 1000.0, f >= 10000 ? 1 : 2) + " kHz" : juce::String (f, f < 100 ? 1 : 0) + " Hz"; }
+juce::String hzText (double f) { return f >= 1000 ? juce::String (f / 1000.0, f >= 10000 ? 1 : 2) + " kHz" : (f < 99.95 ? juce::String (f, 1) : juce::String (juce::roundToInt (f))) + " Hz"; }
 
 juce::String noteName (double hz)
 {

@@ -61,6 +61,19 @@ int main (int argc, char** argv)
             for (int k = 0; k < kBands; ++k) if (a->readBand (k).isDynamic()) std::printf ("     preset %d banda %d (%s): actúa de media al %.0f %%, nivel habitual %.0f, umbral %.0f\n", i, k + 1, hzText (a->getBand (k, fHz)).toRawUTF8(), 100 * acc[k] / n, a->getEngine().uiTypical[(size_t) k].load(), a->getBand (k, fThresh)); }
     }
 
+    { // Ratón sobre la gráfica: crear, arrastrar, varias a la vez, agarrar un pico, dibujar
+        auto a = make(); a->setCurrentProgram (0); render (*a, in, 512, false, nullptr, true); std::unique_ptr<MatizEditor> e (dynamic_cast<MatizEditor*> (a->createEditor())); auto& g = e->view->graph; const auto pl = g.plotArea(); const auto src = juce::Desktop::getInstance().getMainMouseSource(); const auto left = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier);
+        const auto ev = [&] (juce::Point<float> p, juce::Point<float> down, juce::ModifierKeys m, bool moved) { return juce::MouseEvent (src, p, m, 0, 0, 0, 0, 0, &g, &g, juce::Time::getCurrentTime(), down, juce::Time::getCurrentTime(), 1, moved); };
+        const auto X = [&] (double hz) { return pl.getX() + pl.getWidth() * (float) (std::log (hz / kMinHz) / std::log (kMaxHz / kMinHz)); }; const auto Y = [&] (float db) { return pl.getCentreY() - db / 12 * pl.getHeight() * 0.46f; };
+        const auto drag = [&] (juce::Point<float> f, juce::Point<float> t2, juce::ModifierKeys m) { g.mouseMove (ev (f, f, {}, false)); g.mouseDown (ev (f, f, m, false)); for (int i = 1; i <= 40; ++i) g.mouseDrag (ev (f + (t2 - f) * (i / 40.0f), f, m, true)); g.mouseUp (ev (t2, f, m, true)); };
+        g.mouseDoubleClick (ev ({ X (1000), Y (4) }, { X (1000), Y (4) }, left, false)); check (g.selection.size() == 1 && std::abs (a->getBand (0, fGain) - 4) < 0.1 && std::abs (a->getBand (0, fHz) - 1000) < 5, "ratón: doble clic crea la banda donde se pulsa", a->getBand (0, fHz));
+        drag ({ X (1000), Y (4) }, { X (3000), Y (-6) }, left); check (std::abs (a->getBand (0, fHz) - 3000) < 30 && std::abs (a->getBand (0, fGain) + 6) < 0.1, "ratón: arrastrar mueve frecuencia y ganancia", a->getBand (0, fGain));
+        g.mouseDoubleClick (ev ({ X (300), Y (-5) }, { X (300), Y (-5) }, left.withFlags (juce::ModifierKeys::altModifier), false)); check (a->readBand (1).isDynamic() && std::abs (a->getBand (1, fRange) + 5) < 0.1, "ratón: Alt + doble clic crea una dinámica", a->getBand (1, fRange));
+        drag ({ X (100), Y (10) }, { X (9000), Y (-11) }, left); check (g.selection.size() == 2, "ratón: recuadro selecciona varias", g.selection.size()); g.deleteSelected(); check (a->getBand (0, fOn) < 0.5f && a->getBand (1, fOn) < 0.5f, "borrar lo seleccionado");
+        g.sketching = true; const juce::Point<float> s0 (X (30), Y (0)); g.mouseDown (ev (s0, s0, left, false)); for (int i = 0; i <= 200; ++i) { const double hz = 30 * std::pow (500.0, i / 200.0), o = std::log2 (hz / 400), o2 = std::log2 (hz / 5000); const juce::Point<float> q (X (hz), Y ((float) (-6 * std::exp (-o * o) + 5 * std::exp (-o2 * o2)))); g.mouseDrag (ev (q, s0, left, true)); } g.mouseUp (ev ({ X (15000), Y (0) }, s0, left, true));
+        double at400 = 0, at5k = 0; int n = 0; for (int b = 0; b < kBands; ++b) { const auto x = a->readBand (b); if (x.on) { ++n; at400 += Engine::bandDb (x, 400); at5k += Engine::bandDb (x, 5000); } } check (n > 0 && n <= 6 && std::abs (at400 + 6) < 1 && std::abs (at5k - 5) < 1, "dibujar a mano: la curva sale como el trazo (dB a 400 Hz)", at400); shot (*e, dir, "dibujada");
+    }
+
     // Interfaz
     const auto gt = guitar (in.getNumSamples());
     {
