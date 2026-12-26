@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(DeBreath VERSION 0.1.0)
+project(DeBreath VERSION 0.3.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -67,3 +67,16 @@ target_link_libraries(DeBreath
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+# Captura de la interfaz en Linux/Windows para revisarla sin Logic (opcional).
+option(DEBREATH_SNAPSHOT "Compilar debreath-snapshot" OFF)
+if(DEBREATH_SNAPSHOT)
+    juce_add_console_app(DeBreathSnapshot PRODUCT_NAME "debreath-snapshot")
+    target_sources(DeBreathSnapshot PRIVATE tools/snapshot.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp)
+    target_include_directories(DeBreathSnapshot PRIVATE Source)
+    target_compile_definitions(DeBreathSnapshot PRIVATE
+        JucePlugin_Name="DeBreath"
+        JucePlugin_VersionString="${PROJECT_VERSION}"
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(DeBreathSnapshot PRIVATE juce::juce_audio_utils juce::juce_recommended_config_flags)
+endif()

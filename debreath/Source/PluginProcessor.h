@@ -44,7 +44,10 @@ public:
     // Lecturas para la interfaz (se escriben desde el hilo de audio).
     float getReductionDb() const noexcept { return reductionDb.load(); }
     float getInputDb() const noexcept { return inputDb.load(); }
+    float getOutputDb() const noexcept { return outputDb.load(); }
     int getBreathCount() const noexcept { return breathCount.load(); }
+    // Solo para leer la gráfica (getDisplayWriteCount / getDisplayPoint son atómicos).
+    const debreath::BreathEngine& getEngine() const noexcept { return engine; }
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -59,6 +62,7 @@ private:
 
     std::atomic<float> reductionDb { 0.0f };
     std::atomic<float> inputDb { -100.0f };
+    std::atomic<float> outputDb { -100.0f };
     std::atomic<int> breathCount { 0 };
     bool wasInBreath = false;
 

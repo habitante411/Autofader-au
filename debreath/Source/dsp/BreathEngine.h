@@ -27,6 +27,7 @@
 #include "Fft.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <vector>
@@ -40,6 +41,14 @@ struct Settings
     float reductionDb = 9.0f;    // 0..24 dB de atenuación de cada respiración
     bool  listenBreaths = false; // true: solo suenan las respiraciones detectadas
     float fadeMs = 20.0f;        // 5..40 ms: duración de los fundidos de entrada y salida
+};
+
+// Un punto de la gráfica de la interfaz: ~10 ms de audio ya alineado con la salida.
+struct DisplayPoint
+{
+    float inputPeak = 0.0f;  // pico de la entrada (retrasada, sin procesar)
+    float outputPeak = 0.0f; // pico de la salida
+    float mask = 0.0f;       // máscara de respiración máxima en el tramo (0..1)
 };
 
 struct FrameFeatures
@@ -74,6 +83,7 @@ public:
         confirmHops = (int) std::ceil (confirmMs * 0.001 * fs / hop);
         guardHops   = (int) std::ceil (onsetGuardMs * 0.001 * fs / hop);
         fadeHops    = (int) std::ceil (maxFadeMs * 0.001 * fs / hop);
+        displayStride = std::max (1, (int) std::round (0.010 * fs));
         minRegionHops = std::min (fadeHops, (int) std::ceil (0.030 * fs / hop)); // 30 ms
 
         // Retardo: centro de la trama + lo que hay que ver por delante de cada muestra
@@ -136,6 +146,8 @@ public:
         regionStart = 0;
         mask = 0.0f;
         last = {};
+        pending = {};
+        pendingCount = 0;
     }
 
     void setSettings (const Settings& s) { settings = s; }
@@ -177,14 +189,32 @@ public:
             // 3. Línea de retardo y ganancia.
             const float outGain = settings.listenBreaths ? mask
                                                          : dbToGain (-reductionDb * mask);
+            float inPeak = 0.0f, outPeak = 0.0f;
             for (int ch = 0; ch < nch; ++ch)
             {
                 float& slot = delayRing[(size_t) (ch * stride + delayPos)];
                 const float delayed = slot;
                 slot = data[ch][n];
                 data[ch][n] = delayed * outGain;
+                inPeak = std::max (inPeak, std::abs (delayed));
+                outPeak = std::max (outPeak, std::abs (data[ch][n]));
             }
             delayPos = (delayPos + 1) % stride;
+
+            // 4. Datos para la gráfica (solo lectura del audio, no lo cambia).
+            pending.inputPeak = std::max (pending.inputPeak, inPeak);
+            pending.outputPeak = std::max (pending.outputPeak, outPeak);
+            pending.mask = std::max (pending.mask, mask);
+            if (++pendingCount >= displayStride)
+            {
+                auto& slotD = displayRing[displayWrite.load (std::memory_order_relaxed) % displayRingSize];
+                slotD.inputPeak.store (pending.inputPeak, std::memory_order_relaxed);
+                slotD.outputPeak.store (pending.outputPeak, std::memory_order_relaxed);
+                slotD.mask.store (pending.mask, std::memory_order_relaxed);
+                displayWrite.fetch_add (1, std::memory_order_release);
+                pending = {};
+                pendingCount = 0;
+            }
         }
 
         for (int ch = nch; ch < numChannels; ++ch)
@@ -203,6 +233,18 @@ public:
     int getFrameSize() const noexcept { return frameSize; }
     int getHopSize() const noexcept { return hop; }
     long long getHopsDone() const noexcept { return hopsDone; }
+
+    // Gráfica: el hilo de audio escribe un punto cada ~10 ms; la interfaz los lee
+    // con su propio contador (se pierden los más viejos si tarda demasiado).
+    static constexpr unsigned displayRingSize = 1024;
+    unsigned getDisplayWriteCount() const noexcept { return displayWrite.load (std::memory_order_acquire); }
+    DisplayPoint getDisplayPoint (unsigned index) const noexcept
+    {
+        const auto& d = displayRing[index % displayRingSize];
+        return { d.inputPeak.load (std::memory_order_relaxed), d.outputPeak.load (std::memory_order_relaxed),
+                 d.mask.load (std::memory_order_relaxed) };
+    }
+    double getDisplayPointSeconds() const noexcept { return displayStride / fs; }
 
 private:
     static float dbToGain (float db) noexcept { return std::pow (10.0f, db / 20.0f); }
@@ -450,6 +492,12 @@ private:
     long long regionStart = 0;
     float mask = 0.0f;
     FrameFeatures last;
+
+    struct AtomicPoint { std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f }, mask { 0.0f }; };
+    AtomicPoint displayRing[displayRingSize];
+    std::atomic<unsigned> displayWrite { 0 };
+    DisplayPoint pending;
+    int pendingCount = 0, displayStride = 441;
 };
 
 } // namespace debreath

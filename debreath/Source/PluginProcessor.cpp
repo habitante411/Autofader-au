@@ -70,6 +70,11 @@ void DeBreathProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (inBreath && ! wasInBreath) breathCount.fetch_add (1);
     wasInBreath = inBreath;
 
+    float peakOut = 0.0f;
+    for (int ch = 0; ch < getTotalNumOutputChannels(); ++ch)
+        peakOut = juce::jmax (peakOut, buffer.getMagnitude (ch, 0, buffer.getNumSamples()));
+    outputDb.store (juce::Decibels::gainToDecibels (peakOut, -100.0f));
+
     reductionDb.store (engine.getGainReductionDb());
     inputDb.store (juce::Decibels::gainToDecibels (peakIn, -100.0f));
 }
