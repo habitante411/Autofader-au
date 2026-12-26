@@ -160,17 +160,18 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
     musicAtt = std::make_unique<SliderAttachment> (state, ParamIDs::music, music.slider);
     addAndMakeVisible (music);
 
-    gain.format = [] (double v) { return signedDb (v); };
+    // Con AUTO, la tarjeta muestra la ganancia que el plugin está aplicando.
+    gain.format = [this] (double v) { return processor.isAutoGain() ? signedDb (processor.getAppliedGainDb()) : signedDb (v); };
     gainAtt = std::make_unique<SliderAttachment> (state, ParamIDs::gain, gain.slider);
     addAndMakeVisible (gain);
-    learn.setClickingTogglesState (true);
-    learn.setTooltip (juce::CharPointer_UTF8 ("Pulsa, reproduce la canción y vuelve a pulsar: ajusta Gain para que la voz llegue al Target."));
-    learn.setColour (juce::TextButton::buttonColourId, ui::colours::well);
-    learn.setColour (juce::TextButton::buttonOnColourId, ui::colours::red);
-    learn.setColour (juce::TextButton::textColourOffId, ui::colours::amber);
-    learn.setColour (juce::TextButton::textColourOnId, ui::colours::bg);
-    learn.onClick = [this] { processor.setLearning (learn.getToggleState()); };
-    gain.addAndMakeVisible (learn);
+    autoBtn.setClickingTogglesState (true);
+    autoBtn.setTooltip (juce::CharPointer_UTF8 ("AUTO: el plugin mide la voz y pone él solo la ganancia que la lleva al Target; el rider se mueve alrededor de 0 dB. Apágalo para fijar Gain a mano."));
+    autoBtn.setColour (juce::TextButton::buttonColourId, ui::colours::well);
+    autoBtn.setColour (juce::TextButton::buttonOnColourId, ui::colours::amber);
+    autoBtn.setColour (juce::TextButton::textColourOffId, ui::colours::amber);
+    autoBtn.setColour (juce::TextButton::textColourOnId, ui::colours::bg);
+    autoBtnAtt = std::make_unique<juce::ButtonParameterAttachment> (*state.getParameter (ParamIDs::autoGain), autoBtn);
+    gain.addAndMakeVisible (autoBtn);
 
     target.format    = [] (double v) { return juce::String (v, 1) + " dB"; };
     rangeUp.format   = [] (double v) { return signedDb (v); };
@@ -331,9 +332,8 @@ void AutoFaderEditor::timerCallback()
     const float limit = (float) (faderDb >= 0.0f ? rangeUp.slider.getValue() : rangeDown.slider.getValue());
     if (voiced && limit > 0.5f && std::abs (faderDb) >= limit - 0.3f) ++pinnedTicks;
     else if (pinnedTicks > 0) pinnedTicks = juce::jmax (0, pinnedTicks - 2);
-    if (learn.getToggleState() != processor.isLearning())
-        learn.setToggleState (processor.isLearning(), juce::dontSendNotification);
-    learn.setButtonText (processor.isLearning() ? juce::String (juce::CharPointer_UTF8 ("MIDIENDO…")) : juce::String ("LEARN"));
+    gain.slider.setEnabled (! processor.isAutoGain());
+    gain.repaint();
 
     if (processor.getPresetVersion() != seenPresetVersion)
     {
@@ -372,7 +372,7 @@ void AutoFaderEditor::paint (juce::Graphics& g)
     g.drawText ("AutoFader", h.removeFromLeft (100), juce::Justification::centredLeft);
     g.setColour (colours::dim);
     g.setFont (mono (11.0f));
-    g.drawText ("v0.6", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
+    g.drawText ("v0.7", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
 
     const auto latency = mode.getBounds().withX (mode.getRight() + 14).withWidth (120);
     g.setColour (colours::dim);
@@ -493,7 +493,7 @@ void AutoFaderEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
     g.fillEllipse (led);
     g.setColour (voiced ? colours::teal : colours::dim);
     g.setFont (sans (11.0f, true));
-    g.drawText (voiced ? "Voz detectada" : "Silencio o ruido: fader congelado", status.withTrimmedLeft (8),
+    g.drawText (voiced ? "Voz detectada" : "Silencio o ruido: el fader no sube", status.withTrimmedLeft (8),
                 juce::Justification::centredLeft);
 
     // Avisos de LEARN y de rider en el tope
@@ -503,16 +503,16 @@ void AutoFaderEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
         g.setFont (sans (11.0f, true));
         g.drawText (juce::CharPointer_UTF8 ("LEARN: reproduce la voz y pulsa otra vez para terminar"), status, juce::Justification::centredRight);
     }
-    else if (pinnedTicks > 90)
+    else if (pinnedTicks > 90 && ! processor.isAutoGain())
     {
         g.setColour (colours::amber);
         g.setFont (sans (11.0f, true));
-        g.drawText (juce::CharPointer_UTF8 ("El rider está en el tope: pulsa LEARN para ajustar Gain"), status, juce::Justification::centredRight);
+        g.drawText (juce::CharPointer_UTF8 ("El rider está en el tope: activa AUTO en Gain"), status, juce::Justification::centredRight);
     }
 
     // Estado de la automatización
     const auto am = processor.getAutoMode();
-    if (am != AutoMode::Off && ! processor.isLearning() && pinnedTicks <= 90)
+    if (am != AutoMode::Off && ! processor.isLearning() && (pinnedTicks <= 90 || processor.isAutoGain()))
     {
         const bool w = am == AutoMode::Write;
         const bool active = processor.isWriting();
@@ -637,7 +637,7 @@ void AutoFaderEditor::resized()
         content.removeFromLeft (gap);
     }
 
-    learn.setBounds (gain.getLocalBounds().reduced (16, 9).removeFromBottom (20));
+    autoBtn.setBounds (gain.getLocalBounds().reduced (16, 9).removeFromBottom (20));
     speed.setBounds (speedRow.withTrimmedLeft (56).withWidth (120));
     peaks.setBounds (speedRow.withTrimmedLeft (56 + 120 + 28 + 56).withWidth (180));
     detect.setBounds (speedRow.withTrimmedLeft (speedRow.getWidth() - 180));

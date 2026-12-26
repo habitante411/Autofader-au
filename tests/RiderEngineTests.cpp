@@ -61,7 +61,7 @@ static void run (RiderEngine& e, std::vector<float>& x, int block = 256)
 int main()
 {
     RiderSettings s; // target -18, rango ±6, Slow
-    s.studio = false; s.peakGuard = PeakGuard::Off; s.detection = Detection::Rms; // las pruebas de nivel miden solo el fader
+    s.studio = false; s.peakGuard = PeakGuard::Off; s.detection = Detection::Rms; s.autoGain = false; // las pruebas de nivel miden solo el fader
 
     {   // Una voz 4 dB por debajo del objetivo sube hasta el objetivo.
         RiderEngine e; e.prepare (48000); e.setSettings (s);
@@ -81,9 +81,9 @@ int main()
         check (std::abs (e.getGainDb() + 3.0f) < 0.05f, "voz -10 dB, rango -3 -> fader -3 dB", e.getGainDb());
         s.rangeDownDb = 6.0f;
     }
-    {   // En silencio el fader se congela, no sube el ruido.
+    {   // En silencio el fader no sube el ruido (con la voz fuerte se queda donde estaba).
         RiderEngine e; e.prepare (48000); e.setSettings (s);
-        auto x = voice (-21.0, 4.0); run (e, x);
+        auto x = voice (-15.0, 4.0); run (e, x);
         const float before = e.getGainDb();
         auto noise = sine (-70.0, 4.0); run (e, noise);
         check (std::abs (e.getGainDb() - before) < 0.1f, "silencio -> el fader no se mueve", e.getGainDb() - before);
@@ -146,10 +146,10 @@ int main()
     }
     {   // Al volver a cantar tras un silencio, el fader no salta.
         RiderEngine e; e.prepare (48000); e.setSettings (s);
-        auto x = voice (-22.0, 5.0); run (e, x);
+        auto x = voice (-14.0, 5.0); run (e, x);
         const float before = e.getGainDb();
         auto gap = sine (-90.0, 2.0); run (e, gap);
-        auto again = voice (-22.0, 0.3); run (e, again);
+        auto again = voice (-14.0, 0.3); run (e, again);
         check (std::abs (e.getGainDb() - before) < 0.3f, "voz -> 2 s silencio -> voz: el fader no salta (dB)", e.getGainDb() - before);
     }
 
@@ -250,6 +250,59 @@ int main()
         check (up > 3.0, "estribillo (+8 dB en la base): la voz sube > 3 dB", up);
         check (down < -3.0, "estrofa intima (-8 dB): la voz baja > 3 dB", down);
         check (std::abs (off) < 0.3, "Music 0 %: la base no influye", off);
+    }
+
+    // --- Auto Gain: el rider se mueve alrededor de 0 dB sin pasos previos ---
+    auto riderStats = [] (RiderEngine& e, std::vector<float> x, double& mean, double& maxAbs, double fromSec)
+    {
+        mean = 0.0; maxAbs = 0.0; long n = 0;
+        for (size_t i = 0; i < x.size(); i += 64)
+        {
+            float* ch[1] = { x.data() + i };
+            e.process (ch, 1, int (std::min<size_t> (64, x.size() - i)));
+            if (double (i) / 48000.0 >= fromSec && e.isVoiced())
+            { mean += e.getGainDb(); maxAbs = std::max (maxAbs, (double) std::abs (e.getGainDb())); ++n; }
+        }
+        mean /= std::max (1L, n);
+    };
+    {   // Voz 15 dB por debajo del Target (caso real: -39 dB con Target -24).
+        RiderSettings a = s; a.autoGain = true; a.targetDb = -24.0f; a.speed = Speed::Fast;
+        RiderEngine e; e.prepare (48000); e.setSettings (a);
+        double mean, maxAbs; riderStats (e, voice (-39.0, 8.0, -80.0), mean, maxAbs, 2.0);
+        check (std::abs (mean) < 1.0 && maxAbs < 3.0, "auto: voz -39 / Target -24 -> rider ~0 dB", mean);
+        check (std::abs (e.getAppliedOffsetDb() - 15.0f) < 1.0f, "auto: ganancia fija ~ +15 dB", e.getAppliedOffsetDb());
+    }
+    {   // Con detección Picos y control de picos, igual de centrado.
+        RiderSettings a = s; a.autoGain = true; a.targetDb = -24.0f; a.detection = Detection::Peak;
+        a.peakGuard = PeakGuard::Strong; a.studio = true; a.speed = Speed::Fast;
+        RiderEngine e; e.prepare (48000); e.setSettings (a);
+        double mean, maxAbs; riderStats (e, voice (-39.0, 8.0, -80.0), mean, maxAbs, 2.0);
+        check (std::abs (mean) < 1.5, "auto + Picos/Fuerte: rider ~0 dB", mean);
+    }
+    {   // Una frase 4 dB más baja que el resto: el rider la sube (no la absorbe la ganancia fija).
+        RiderSettings a = s; a.autoGain = true; a.speed = Speed::Fast;
+        RiderEngine e; e.prepare (48000); e.setSettings (a);
+        auto x = voice (-30.0, 6.0, -80.0); append (x, voice (-34.0, 1.0, -80.0)); run (e, x);
+        check (e.getGainDb() > 2.5f, "auto: frase 4 dB baja -> rider sube", e.getGainDb());
+    }
+    {   // En silencio el rider vuelve a 0 dB en vez de quedarse arriba.
+        RiderSettings a = s; a.autoGain = false; a.speed = Speed::Fast;
+        RiderEngine e; e.prepare (48000); e.setSettings (a);
+        auto x = voice (-35.0, 3.0, -80.0); append (x, sine (-80.0, 3.0, 3000.0)); run (e, x);
+        check (std::abs (e.getGainDb()) < 0.5f, "silencio: rider vuelve a ~0 dB", e.getGainDb());
+    }
+    {   // Sidechain que es copia de la pista (Logic con "Cadena lateral: No"): se ignora.
+        RiderSettings a = s; a.musicSens = 1.0f;
+        RiderEngine e; e.prepare (48000); e.setSettings (a);
+        auto x = voice (-18.0, 3.0); append (x, voice (-12.0, 3.0));
+        for (size_t i = 0; i < x.size(); i += 64)
+        {
+            const int n = int (std::min<size_t> (64, x.size() - i));
+            std::vector<float> copy (x.begin() + long (i), x.begin() + long (i) + n);
+            const float* sc[1] = { copy.data() }; float* ch[1] = { x.data() + i };
+            e.setSidechain (sc, 1); e.process (ch, 1, n);
+        }
+        check (! e.hasMusic() && std::abs (e.getMusicOffsetDb()) < 0.1f, "sidechain = copia de la pista -> ignorado", e.getMusicOffsetDb());
     }
 
     std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);

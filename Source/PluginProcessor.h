@@ -18,6 +18,7 @@ namespace ParamIDs
     inline constexpr auto gain      = "gain";      // ganancia fija (la ajusta LEARN)
     inline constexpr auto detection = "detection"; // RMS / RMS+Picos / Picos
     inline constexpr auto music     = "music";     // Music Sensitivity 0..100 %
+    inline constexpr auto autoGain  = "autoGain";  // Auto Gain: el plugin fija la ganancia y centra el rider
 }
 
 enum class AutoMode { Off = 0, Read = 1, Write = 2 };
@@ -77,6 +78,9 @@ public:
     bool  isWriting() const noexcept  { return writing.load(); }
     float getGuardDb() const noexcept { return guardDb.load(); }
     float getMusicOffsetDb() const noexcept { return musicOffset.load(); }
+    // Ganancia fija aplicada ahora (la de Auto Gain o la manual).
+    float getAppliedGainDb() const noexcept { return appliedGain.load(); }
+    bool  isAutoGain() const noexcept { return autoGainP->load() > 0.5f; }
     bool  hasSidechainSignal() const noexcept { return musicActive.load(); }
 
     // LEARN: mientras está activo mide la voz; al pararlo ajusta Gain para
@@ -103,6 +107,9 @@ private:
     std::atomic<float>* mode      = nullptr;
     std::atomic<float>* peakGuard = nullptr;
     std::atomic<float>* gain      = nullptr;
+    std::atomic<float>* autoGainP = nullptr;
+    std::atomic<float>  appliedGain { 0.0f };
+    bool                lastAutoGain = true; // hilo de mensajes
     std::atomic<float>* detection = nullptr;
     std::atomic<float>* music     = nullptr;
     std::atomic<float>  musicOffset { 0.0f };

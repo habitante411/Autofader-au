@@ -40,6 +40,12 @@ struct RiderSettings
     // rider solo corrige las variaciones alrededor de 0 dB.
     float gainOffsetDb   = 0.0f;
 
+    // Auto Gain (por defecto): el motor mide el nivel medio de la voz a largo
+    // plazo (~6 s de voz) y fija él solo la ganancia que la lleva al Target.
+    // Así el rider se mueve siempre alrededor de 0 dB, sin pasos previos. Con
+    // autoGain = false manda gainOffsetDb (manual o LEARN).
+    bool  autoGain       = true;
+
     // Detección: qué nivel sigue el rider. RmsPeak nivela por RMS (nivel medio)
     // y usa los picos solo como freno: el rider no sube más de lo que permiten
     // los picos (pico - 12 dB respecto al Target). Para bajar manda el RMS.
@@ -115,7 +121,7 @@ public:
         delayPos = 0;
         fastSquare = 0.0;
         guardDb = 0.0;
-        offsetDb = settings.gainOffsetDb;
+        offsetDb = (settings.autoGain && autoLevelDb > -900.0) ? autoOffsetFor (settings.targetDb) : settings.gainOffsetDb;
         for (int ch = 0; ch < maxChannels; ++ch) { scHp[ch].reset(); scLp[ch].reset(); }
         musicShort = musicLong = -1.0;
         musicOffsetDb = 0.0;
@@ -140,6 +146,22 @@ public:
     void process (float* const* channels, int numChannels, int numSamples)
     {
         numChannels = std::min (numChannels, maxChannels);
+
+        // Logic, con "Cadena lateral: No", manda a la entrada de sidechain una
+        // copia de la propia pista. Eso no es una base musical: se ignora.
+        if (scChannels != nullptr && scNum > 0 && numChannels > 0)
+        {
+            bool same = true;
+            for (int k = 0; k < scNum && same; ++k)
+            {
+                const float* a = scChannels[k];
+                const float* b = channels[std::min (k, numChannels - 1)];
+                for (int i = 0; i < numSamples; ++i)
+                    if (std::abs (a[i] - b[i]) > 1.0e-6f) { same = false; break; }
+            }
+            if (same) { scChannels = nullptr; scNum = 0; }
+        }
+
         const auto tc = timeConstants (settings.speed);
         const double detCoef  = coef (tc.detectorMs);
         const double gateCoef = coef (gateMs);
@@ -164,14 +186,21 @@ public:
         const double guardRel  = coef (120.0);
 
         const double offsetCoef = coef (50.0);
+        const double silenceCoef = coef (silenceReturnMs);
         const double musShortCoef = coef (settings.speed == Speed::Fast ? 800.0 : 1500.0);
         const double musLongCoef  = coef (15000.0);
         const double peakRel = coef (settings.speed == Speed::Fast ? 150.0 : 400.0);
 
         for (int i = 0; i < numSamples; ++i)
         {
-            // Gain suavizado (sin clics al cambiarlo o al aplicar LEARN).
-            offsetDb += (1.0 - offsetCoef) * (static_cast<double> (settings.gainOffsetDb) - offsetDb);
+            // Gain suavizado (sin clics al cambiarlo o al aplicar LEARN). Con
+            // Auto Gain sigue al nivel medio de la voz a largo plazo.
+            {
+                const double wantOffset = settings.autoGain
+                    ? (autoLevelDb > -900.0 ? autoOffsetFor (settings.targetDb) : offsetDb)
+                    : static_cast<double> (settings.gainOffsetDb);
+                offsetDb += (1.0 - offsetCoef) * (wantOffset - offsetDb);
+            }
 
             // Energía media entre canales de la señal filtrada en banda de voz.
             double e = 0.0, full = 0.0;
@@ -285,6 +314,17 @@ public:
 
                 const double rmsDb  = 10.0 * std::log10 (meanSquare + 1e-20);
                 const double peakDb = 20.0 * std::log10 (peakEnv + 1e-10) - crestRefDb;
+
+                // Nivel medio a largo plazo (Auto Gain): media de la voz en dB,
+                // rápida al principio (converge en la primera frase) y de ~6 s
+                // después. Solo cuenta voz; en silencios se queda quieto.
+                {
+                    const double lvl = settings.detection == Detection::Peak ? peakDb : rmsDb;
+                    voicedSeconds += 1.0 / fs;
+                    const double tau = std::clamp (voicedSeconds, 0.25, autoTauSec);
+                    if (autoLevelDb < -900.0) autoLevelDb = lvl;
+                    autoLevelDb += (lvl - autoLevelDb) / (tau * fs);
+                }
                 double effDb = settings.detection == Detection::Peak ? peakDb : rmsDb;
                 if (settings.detection == Detection::RmsPeak && peakDb > rmsDb)
                 {
@@ -302,8 +342,23 @@ public:
                 const double wanted = std::clamp (static_cast<double> (settings.targetDb) + musicOffsetDb - levelDb,
                                                   -static_cast<double> (settings.rangeDownDb),
                                                    static_cast<double> (settings.rangeUpDb));
-                const double c = wanted > gainDb ? faderUp : faderDn;
-                gainDb += (1.0 - c) * (wanted - gainDb);
+                // Las colas de sílaba y de frase (más de 10 dB por debajo del
+                // nivel medio) no hacen subir el fader: así no llega arriba
+                // justo antes de un silencio ni arranca la frase siguiente alto.
+                const bool tail = autoLevelDb > -900.0
+                               && 10.0 * std::log10 (gateSquare + 1e-20) < autoLevelDb - tailDb;
+                if (! (wanted > gainDb && tail))
+                {
+                    const double c = wanted > gainDb ? faderUp : faderDn;
+                    gainDb += (1.0 - c) * (wanted - gainDb);
+                }
+            }
+            else if (! voiced)
+            {
+                // Silencio (pasado el hold): si el fader estaba subido, vuelve
+                // despacio a 0 dB (la posición neutra) para no arrancar la frase
+                // siguiente con la ganancia arriba. Nunca sube en silencio.
+                if (gainDb > 0.0) gainDb *= silenceCoef;
             }
 
             // Control de picos: si el ataque, ya con el fader aplicado, supera el
@@ -359,6 +414,11 @@ public:
                               : std::nan ("");
     }
 
+    // Ganancia fija aplicada ahora mismo (Auto Gain o manual), en dB.
+    float getAppliedOffsetDb() const noexcept { return static_cast<float> (offsetDb); }
+    // Ganancia que pondría Auto Gain para el Target dado (NaN sin medir).
+    double getAutoGainFor (float targetDb) const noexcept { return autoLevelDb > -900.0 ? autoOffsetFor (targetDb) : std::nan (""); }
+
     float getMusicOffsetDb() const noexcept { return static_cast<float> (musicOffsetDb); }
     bool hasMusic() const noexcept { return musicActive; }
 
@@ -378,6 +438,7 @@ private:
                                 : TimeConstants { 200.0, 600.0, 400.0 };
     }
 
+    double autoOffsetFor (float targetDb) const noexcept { return std::clamp (static_cast<double> (targetDb) - autoLevelDb, -24.0, 24.0); }
     double coef (double ms) const { return std::exp (-1.0 / (0.001 * ms * fs)); }
     static double dbToPower (float db) { return std::pow (10.0, db / 10.0); }
 
@@ -415,6 +476,12 @@ private:
     double peakEnv = 0.0, instPeak = 0.0;
     static constexpr double crestRefDb = 12.0; // pico típico de voz sobre su RMS
     long long learnCount = 0;
+    // Auto Gain: no se borra con reset() (Logic lo llama al parar y arrancar),
+    // para que al volver a reproducir no tenga que aprender de nuevo.
+    double autoLevelDb = -1000.0, voicedSeconds = 0.0;
+    static constexpr double autoTauSec = 6.0;
+    static constexpr double tailDb = 10.0;
+    static constexpr double silenceReturnMs = 600.0;
 
     std::vector<float> delay[maxChannels];
     int delayPos = 0;

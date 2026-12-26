@@ -3,7 +3,7 @@
 Auto-fader (control automático de ganancia transparente) en formato Audio Unit para Logic Pro, hecho con JUCE.
 No comprime: mueve un único "fader" lento, como un ingeniero de mezcla, para mantener la voz en el nivel objetivo.
 
-## Estado: v0.6
+## Estado: v0.7
 - Target, Range + / Range −, Speed (Fast/Slow), Vocal Sensitivity.
 - Silencios: el plugin mide el ruido de fondo (mínimo de los últimos ~4 s) y solo considera voz lo que lo supera en 6 dB y el umbral Vocal. En silencios y ruido residual el fader se congela.
 - Write/Read de automatización (parámetro **Rider Gain**).
@@ -12,6 +12,8 @@ No comprime: mueve un único "fader" lento, como un ingeniero de mezcla, para ma
 - Control de picos (Off / Suave / Fuerte): baja rápido la ganancia en ataques y explosivas que superan el Target en más de 9 dB (Suave, hasta −6 dB) o 6 dB (Fuerte, hasta −12 dB).
 - **Gain + LEARN**: ganancia fija que acerca la voz al Target, para que el rider (y la curva Rider Gain) trabaje alrededor de 0 dB. Pulsa LEARN, reproduce un trozo con voz (en Off o Write) y vuelve a pulsar: Gain = Target − nivel medio de la voz.
 - **Detección** RMS / Mix / Picos: en Mix (por defecto) el rider nivela por RMS y los picos solo frenan la subida (no deja subir por encima de pico − 12 dB respecto al Target).
+- **AUTO (Gain)**, activado por defecto: el plugin mide el nivel medio de la voz (unos 6 s de voz, converge en la primera frase) y pone él solo la ganancia que la lleva al Target. El rider se mueve alrededor de 0 dB sin pasos previos. En silencio, si estaba subido, vuelve despacio a 0 dB; nunca sube. Al apagar AUTO, Gain se queda con el último valor y pasa a ser manual.
+- Con "Cadena lateral: No", Logic manda una copia de la pista a la entrada de sidechain: el plugin la detecta y la ignora.
 - **Sidechain + Music**: con la base musical en la cadena lateral, el Target sigue al nivel de la base respecto a su media de ~15 s (estribillo → la voz sube; estrofa íntima → baja), escalado por Music (0–100 %, máx. ±6 dB). En Logic: menú *Cadena lateral* de la cabecera del plugin → elige el bus de la base.
 - **Presets propios**: en el desplegable, *Guardar ajustes actuales…* y *Borrar*. Se guardan en `~/Library/Application Support/AutoFader/Presets/`.
 

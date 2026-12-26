@@ -109,7 +109,8 @@ private:
     ui::KnobCard rangeUp   { "RANGE +", juce::CharPointer_UTF8 ("Subida máxima"),       ui::colours::amber, " dB" };
     ui::KnobCard rangeDown { "RANGE -", juce::CharPointer_UTF8 ("Bajada máxima"),       ui::colours::amber, " dB" };
     ui::KnobCard gain      { "GAIN",    "",                    ui::colours::amber, " dB" };
-    juce::TextButton learn { "LEARN" };
+    juce::TextButton autoBtn { "AUTO" };
+    std::unique_ptr<juce::ButtonParameterAttachment> autoBtnAtt;
     ui::KnobCard music     { "MUSIC",   "Sigue a la base",     ui::colours::grey,  " %" };
     ui::KnobCard vocal     { "VOCAL",   "Umbral voz/ruido",    ui::colours::teal,  " dB" };
     std::unique_ptr<SliderAttachment> targetAtt, rangeUpAtt, rangeDownAtt, vocalAtt, gainAtt, musicAtt;

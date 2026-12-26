@@ -19,6 +19,7 @@ AutoFaderProcessor::AutoFaderProcessor()
     mode      = state.getRawParameterValue (ParamIDs::mode);
     peakGuard = state.getRawParameterValue (ParamIDs::peakGuard);
     gain      = state.getRawParameterValue (ParamIDs::gain);
+    autoGainP = state.getRawParameterValue (ParamIDs::autoGain);
     detection = state.getRawParameterValue (ParamIDs::detection);
     music     = state.getRawParameterValue (ParamIDs::music);
 
@@ -65,6 +66,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoFaderProcessor::createLa
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::music, 1 }, "Music Sensitivity",
                                                        NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f,
                                                        AudioParameterFloatAttributes().withLabel ("%")));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::autoGain, 1 }, "Auto Gain", true,
+                                                      AudioParameterBoolAttributes().withAutomatable (false)));
     return layout;
 }
 
@@ -121,7 +124,7 @@ namespace
 {
     // Parámetros que guarda un preset (no la automatización ni el modo Read/Write).
     const char* const presetParams[] = { ParamIDs::target, ParamIDs::rangeUp, ParamIDs::rangeDown, ParamIDs::speed,
-                                         ParamIDs::vocal, ParamIDs::mode, ParamIDs::peakGuard, ParamIDs::gain,
+                                         ParamIDs::vocal, ParamIDs::mode, ParamIDs::peakGuard, ParamIDs::gain, ParamIDs::autoGain,
                                          ParamIDs::detection, ParamIDs::music };
 }
 
@@ -230,6 +233,7 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     s.studio        = isStudio() && reportedLatency.load() > 0;
     s.peakGuard     = static_cast<autofader::PeakGuard> (juce::roundToInt (peakGuard->load()));
     s.gainOffsetDb  = gain->load();
+    s.autoGain      = autoGainP->load() > 0.5f;
     s.detection     = static_cast<autofader::Detection> (juce::roundToInt (detection->load()));
     s.musicSens     = music->load() / 100.0f;
 
@@ -258,6 +262,7 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
     engine.process (mainBuf.getArrayOfWritePointers(), mainBuf.getNumChannels(), mainBuf.getNumSamples());
     musicOffset.store (engine.getMusicOffsetDb());
+    appliedGain.store (engine.getAppliedOffsetDb());
     musicActive.store (engine.hasMusic());
 
     faderDb.store (engine.getGainDb());
@@ -273,6 +278,20 @@ void AutoFaderProcessor::timerCallback()
     // como si fuera un fader físico. Con la pista en Latch o Touch, Logic graba
     // esos movimientos en la automatización de "AutoFader > Rider Gain".
     updateLatency();
+
+    // Al apagar Auto Gain, Gain se queda con la ganancia que estaba aplicando
+    // (sin saltos de volumen); a partir de ahí es manual.
+    if (const bool a = isAutoGain(); a != lastAutoGain)
+    {
+        lastAutoGain = a;
+        if (! a)
+            if (auto* p = state.getParameter (ParamIDs::gain))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (p->convertTo0to1 (juce::jlimit (-24.0f, 24.0f, appliedGain.load())));
+                p->endChangeGesture();
+            }
+    }
 
     // Resultado de LEARN: Gain = Target - nivel medio de la voz.
     if (learnReady.exchange (false))
