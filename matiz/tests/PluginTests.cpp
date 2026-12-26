@@ -12,7 +12,7 @@ using Audio = juce::AudioBuffer<float>;
 static Audio source (const juce::String& path)
 {
     juce::MemoryBlock mb; if (path.isNotEmpty() && juce::File (path).loadFileAsData (mb)) { const int skip = 48000 * 4, n = juce::jmin ((int) (mb.getSize() / 4) - skip, 48000 * 12); Audio b (1, n); b.copyFrom (0, 0, static_cast<const float*> (mb.getData()) + skip, n); return b; }
-    Audio b (1, 48000 * 10); double ph = 0; juce::Random r (4); for (int i = 0; i < b.getNumSamples(); ++i) { ph += 170.0 * (1 + 0.02 * std::sin (i * 0.0007)) / 48000; double v = 0; for (int k = 1; k < 60; ++k) v += std::cos (2 * kPi * k * ph) / k * (k == 15 ? 4 : 1); b.setSample (0, i, (float) (0.05 * v * (i % 96000 < 70000 ? 1 : 0.02)) + 0.002f * (r.nextFloat() - 0.5f)); } return b;
+    Audio b (1, 48000 * 14); double ph = 0; juce::Random r (4); for (int i = 0; i < b.getNumSamples(); ++i) { ph += 170.0 * (1 + 0.02 * std::sin (i * 0.0007)) / 48000; double v = 0; for (int k = 1; k < 60; ++k) v += std::cos (2 * kPi * k * ph) / k * (k == 15 ? 4 : 1); b.setSample (0, i, (float) (0.05 * v * (i % 96000 < 70000 ? 1 : 0.02)) + 0.002f * (r.nextFloat() - 0.5f)); } return b;
 }
 static Audio guitar (int n) { Audio b (1, n); b.clear(); for (int hit = 0; hit * 14000 < n; ++hit) for (double f0 : { 110., 164.8, 220., 277.2 }) for (int h = 1; h < 24; ++h) for (int i = hit * 14000; i < juce::jmin (n, hit * 14000 + 28000); ++i) { const double t = (i - hit * 14000) / 48000.0; b.addSample (0, i, (float) (0.025 / std::pow (h, 0.7) * std::exp (-t * 3 * std::sqrt (h)) * std::sin (2 * kPi * f0 * h * t))); } return b; }
 
