@@ -632,7 +632,7 @@ void MatizView::resized()
 
 void MatizView::paintCard (juce::Graphics& g)
 {
-    const auto b = cardLayer.getLocalBounds().toFloat(); g.setColour (colours::panel.withAlpha (0.97f)); g.fillRoundedRectangle (b, 12); g.setColour (colours::side.withAlpha (0.7f)); g.drawRoundedRectangle (b.reduced (0.6f), 12, 1.2f);
+    const auto b = cardLayer.getLocalBounds().toFloat(); g.setColour (colours::panel); g.fillRoundedRectangle (b, 12); g.setColour (colours::side.withAlpha (0.7f)); g.drawRoundedRectangle (b.reduced (0.6f), 12, 1.2f);
     g.setColour (colours::text); g.setFont (font (16, true)); g.drawText ("Hacer hueco", 16, 14, 300, 22, juce::Justification::centredLeft);
     g.setColour (colours::muted); g.setFont (font (14)); g.drawFittedText (unmaskText(), 16, 42, rows.empty() ? card.getWidth() - 32 : 510, 60, juce::Justification::topLeft, 4, 1.0f);
     for (size_t i = 0; i < rows.size() && i < p.unmasker.proposals.size() && i < chosen.size(); ++i)
