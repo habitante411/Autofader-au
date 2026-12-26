@@ -85,12 +85,15 @@ public:
         guardHops   = (int) std::ceil (onsetGuardMs * 0.001 * fs / hop);
         fadeHops    = (int) std::ceil (maxFadeMs * 0.001 * fs / hop);
         longRunHops = (int) std::ceil (0.150 * fs / hop);
+        bridgeHops  = (int) std::ceil (0.080 * fs / hop); // huecos de hasta 80 ms
         displayStride = std::max (1, (int) std::round (0.010 * fs));
-        minRegionHops = std::min (fadeHops, (int) std::ceil (0.030 * fs / hop)); // 30 ms
+        minRegionHops = std::min (fadeHops, (int) std::ceil (0.060 * fs / hop)); // 60 ms
 
         // Retardo: centro de la trama + lo que hay que ver por delante de cada muestra
         // (decisión confirmada, ataque siguiente y final del fundido) + margen.
         delaySamples = frameSize / 2 + (std::max (confirmHops, guardHops + 1) + fadeHops + 3) * hop;
+        // (el relleno de huecos mira como mucho bridgeHops más allá; si la marca aún no
+        // existe, simplemente no rellena: nunca cambia una ganancia ya aplicada)
 
         fft.prepare (frameSize * 2);
         spectrum.assign ((size_t) frameSize * 2, {});
@@ -264,9 +267,22 @@ private:
     bool voicedAt (long long h) const noexcept { return known (h) && voicedRing[(size_t) (h % ringSize)] != 0; }
 
     // Respiración confirmada y sin un ataque de nota en los 80 ms siguientes.
+    // Un hueco corto sin voz entre dos tramos de la misma respiración (un chasquido
+    // de labios, por ejemplo) se rellena para que la ganancia no suba y baje.
+    bool bridgedBreathAt (long long h) const noexcept
+    {
+        if (breathAt (h)) return true;
+        if (voicedAt (h)) return false;
+        int back = 0, ahead = 0;
+        while (back < bridgeHops && ! breathAt (h - back - 1)) { if (voicedAt (h - back - 1)) return false; ++back; }
+        if (back >= bridgeHops) return false;
+        while (ahead < bridgeHops && ! breathAt (h + ahead + 1)) { if (voicedAt (h + ahead + 1)) return false; ++ahead; }
+        return ahead < bridgeHops && back + ahead + 1 <= bridgeHops;
+    }
+
     bool maskedHop (long long h) const noexcept
     {
-        if (! breathAt (h)) return false;
+        if (! bridgedBreathAt (h)) return false;
         for (int k = 1; k <= guardHops; ++k) // los 80 ms siguientes
             if (voicedAt (h + k)) return false;
         return true;
@@ -408,8 +424,8 @@ private:
         const float maxPeriod   = 0.45f + 0.20f * s;   // tolerancia a algo de tono
         const float minFlatness = 0.035f - 0.025f * s; // cuánto debe sonar a aire
         const float floorMargin = 6.0f - 3.0f * s;     // por encima del ruido de fondo
-        const float maxSibDb    = 3.0f + 6.0f * s;     // más agudo que esto es una "s"
-        const float protectMs   = 80.0f - 50.0f * s;   // tras el final de una nota
+        const float maxSibDb    = -1.0f + 2.0f * s;    // más agudo que esto es una "s" (las respiraciones de las tomas reales quedan por debajo de -5 dB)
+        const float protectMs   = 110.0f - 40.0f * s;  // tras el final de una nota (cola de la vocal y consonante final)
         const int   protectHops = (int) std::ceil (protectMs * 0.001f / hopSeconds);
 
         f.candidate = ! f.voiced
@@ -481,7 +497,7 @@ private:
     double fs = 44100.0;
     int channels = 2;
     int frameSize = 1024, hop = 256;
-    int confirmHops = 8, longRunHops = 28, guardHops = 8, fadeHops = 8, minRegionHops = 6, delaySamples = 0;
+    int confirmHops = 8, longRunHops = 28, bridgeHops = 15, guardHops = 8, fadeHops = 8, minRegionHops = 6, delaySamples = 0;
 
     std::vector<float> window, windowAc, analysisRing, delayRing;
     std::vector<std::complex<float>> spectrum;
