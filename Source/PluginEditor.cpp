@@ -155,12 +155,18 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
     auto& state = processor.getState();
 
     // Fases futuras: visibles con el diseño final, pero atenuadas e inactivas.
-    music.setEnabled (false);
-    music.setAlpha (futureAlpha);
-    addAndMakeVisible (music);
-    music.slider.setRange (0.0, 100.0);
-    music.slider.setValue (40.0, juce::dontSendNotification);
-    music.format = [] (double v) { return juce::String (juce::roundToInt (v)) + " %"; };
+    // GAIN + LEARN: ganancia fija que acerca la voz al Target.
+    gain.format = [] (double v) { return signedDb (v); };
+    gainAtt = std::make_unique<SliderAttachment> (state, ParamIDs::gain, gain.slider);
+    addAndMakeVisible (gain);
+    learn.setClickingTogglesState (true);
+    learn.setTooltip (juce::CharPointer_UTF8 ("Pulsa, reproduce la canción y vuelve a pulsar: ajusta Gain para que la voz llegue al Target."));
+    learn.setColour (juce::TextButton::buttonColourId, ui::colours::well);
+    learn.setColour (juce::TextButton::buttonOnColourId, ui::colours::red);
+    learn.setColour (juce::TextButton::textColourOffId, ui::colours::amber);
+    learn.setColour (juce::TextButton::textColourOnId, ui::colours::bg);
+    learn.onClick = [this] { processor.setLearning (learn.getToggleState()); };
+    gain.addAndMakeVisible (learn);
 
     target.format    = [] (double v) { return juce::String (v, 1) + " dB"; };
     rangeUp.format   = [] (double v) { return signedDb (v); };
@@ -231,6 +237,13 @@ void AutoFaderEditor::timerCallback()
     gateDb  = processor.getGateDb();
     voiced  = processor.isVoiced();
 
+    const float limit = (float) (faderDb >= 0.0f ? rangeUp.slider.getValue() : rangeDown.slider.getValue());
+    if (voiced && limit > 0.5f && std::abs (faderDb) >= limit - 0.3f) ++pinnedTicks;
+    else if (pinnedTicks > 0) pinnedTicks = juce::jmax (0, pinnedTicks - 2);
+    if (learn.getToggleState() != processor.isLearning())
+        learn.setToggleState (processor.isLearning(), juce::dontSendNotification);
+    learn.setButtonText (processor.isLearning() ? juce::String (juce::CharPointer_UTF8 ("MIDIENDO… (PULSA)")) : juce::String ("LEARN"));
+
     if (presets.getSelectedId() != processor.getCurrentProgram() + 1)
         presets.setSelectedId (processor.getCurrentProgram() + 1, juce::dontSendNotification);
 
@@ -261,7 +274,7 @@ void AutoFaderEditor::paint (juce::Graphics& g)
     g.drawText ("AutoFader", h.removeFromLeft (100), juce::Justification::centredLeft);
     g.setColour (colours::dim);
     g.setFont (mono (11.0f));
-    g.drawText ("v0.4", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
+    g.drawText ("v0.5", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
 
     const auto latency = mode.getBounds().withX (mode.getRight() + 14).withWidth (120);
     g.setColour (colours::dim);
@@ -381,9 +394,23 @@ void AutoFaderEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
     g.drawText (voiced ? "Voz detectada" : "Silencio o ruido: fader congelado", status.withTrimmedLeft (8),
                 juce::Justification::centredLeft);
 
+    // Avisos de LEARN y de rider en el tope
+    if (processor.isLearning())
+    {
+        g.setColour (colours::red);
+        g.setFont (sans (11.0f, true));
+        g.drawText (juce::CharPointer_UTF8 ("LEARN: reproduce la voz y pulsa otra vez para terminar"), status, juce::Justification::centredRight);
+    }
+    else if (pinnedTicks > 90)
+    {
+        g.setColour (colours::amber);
+        g.setFont (sans (11.0f, true));
+        g.drawText (juce::CharPointer_UTF8 ("El rider está en el tope: pulsa LEARN para ajustar Gain"), status, juce::Justification::centredRight);
+    }
+
     // Estado de la automatización
     const auto am = processor.getAutoMode();
-    if (am != AutoMode::Off)
+    if (am != AutoMode::Off && ! processor.isLearning() && pinnedTicks <= 90)
     {
         const bool w = am == AutoMode::Write;
         const bool active = processor.isWriting();
@@ -450,7 +477,8 @@ void AutoFaderEditor::paintRider (juce::Graphics& g, juce::Rectangle<float> b)
 
     // Medidores: voz (entrada) y salida estimada
     const auto meterFrac = [] (float db) { return juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f); };
-    const float outDb = gateDb + faderDb;
+    const float gainDb = (float) gain.slider.getValue();
+    const float outDb = gateDb + gainDb + faderDb;
     float mx = trackR.getRight() + 22.0f;
     for (auto [db, c] : { std::pair<float, juce::Colour> { gateDb, colours::voice },
                           std::pair<float, juce::Colour> { outDb, colours::teal } })
@@ -472,7 +500,7 @@ void AutoFaderEditor::paintRider (juce::Graphics& g, juce::Rectangle<float> b)
     const bool hasVoice = voiceDb > -99.0f;
     g.drawText ("Voz " + (hasVoice ? juce::String (voiceDb, 1) + " dB" : juce::String ("--")),
                 footer.removeFromTop (15.0f), juce::Justification::centred);
-    g.drawText ("Salida " + (hasVoice ? juce::String (voiceDb + faderDb, 1) + " dB" : juce::String ("--")),
+    g.drawText ("Salida " + (hasVoice ? juce::String (voiceDb + gainDb + faderDb, 1) + " dB" : juce::String ("--")),
                 footer.removeFromTop (15.0f), juce::Justification::centred);
 }
 
@@ -501,12 +529,13 @@ void AutoFaderEditor::resized()
 
     const int gap = 12;
     const int w = (content.getWidth() - gap * 4) / 5;
-    for (auto* k : { &target, &rangeUp, &rangeDown, &music, &vocal })
+    for (auto* k : { &target, &rangeUp, &rangeDown, &gain, &vocal })
     {
         k->setBounds (content.removeFromLeft (w));
         content.removeFromLeft (gap);
     }
 
+    learn.setBounds (gain.getLocalBounds().reduced (16, 9).removeFromBottom (20));
     speed.setBounds (speedRow.withTrimmedLeft (56).withWidth (120));
     peaks.setBounds (speedRow.withTrimmedLeft (56 + 120 + 28 + 56).withWidth (180));
 }

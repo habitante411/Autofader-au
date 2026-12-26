@@ -35,6 +35,10 @@ struct RiderSettings
     // superan el Target en más de 9 dB (Soft) o 6 dB (Strong).
     PeakGuard peakGuard  = PeakGuard::Soft;
 
+    // Gain: ganancia fija que acerca la voz al Target (la fija LEARN). El
+    // rider solo corrige las variaciones alrededor de 0 dB.
+    float gainOffsetDb   = 0.0f;
+
     // Modo Read: el fader no se calcula, sigue la automatización (externalGainDb).
     bool  readMode       = false;
     float externalGainDb = 0.0f;
@@ -99,6 +103,7 @@ public:
         delayPos = 0;
         fastSquare = 0.0;
         guardDb = 0.0;
+        offsetDb = settings.gainOffsetDb;
         meanSquare = -1.0; // sin medir todavía
         gateSquare = 0.0;
         gainDb = 0.0;
@@ -139,8 +144,13 @@ public:
         const double guardAtt  = coef (settings.studio ? 8.0 : 2.0);
         const double guardRel  = coef (120.0);
 
+        const double offsetCoef = coef (50.0);
+
         for (int i = 0; i < numSamples; ++i)
         {
+            // Gain suavizado (sin clics al cambiarlo o al aplicar LEARN).
+            offsetDb += (1.0 - offsetCoef) * (static_cast<double> (settings.gainOffsetDb) - offsetDb);
+
             // Energía media entre canales de la señal filtrada en banda de voz.
             double e = 0.0, full = 0.0;
             for (int ch = 0; ch < numChannels; ++ch)
@@ -214,7 +224,10 @@ public:
                 if (meanSquare < 0.0) meanSquare = gateSquare; // primera frase: arranque inmediato
                 meanSquare += (1.0 - detCoef) * (e - meanSquare);
 
-                const double levelDb = 10.0 * std::log10 (meanSquare + 1e-20);
+                // Aprendizaje (LEARN): energía media de la voz mientras canta.
+                if (learning) { learnSum += e; ++learnCount; }
+
+                const double levelDb = 10.0 * std::log10 (meanSquare + 1e-20) + offsetDb;
                 const double wanted = std::clamp (static_cast<double> (settings.targetDb) - levelDb,
                                                   -static_cast<double> (settings.rangeDownDb),
                                                    static_cast<double> (settings.rangeUpDb));
@@ -228,7 +241,7 @@ public:
             if (guardOn)
             {
                 const double shortDb = 10.0 * std::log10 (fastSquare + 1e-20);
-                const double need = std::clamp (ceilingDb - (shortDb + gainDb), -maxCutDb, 0.0);
+                const double need = std::clamp (ceilingDb - (shortDb + offsetDb + gainDb), -maxCutDb, 0.0);
                 const double c = need < guardDb ? guardAtt : guardRel;
                 guardDb += (1.0 - c) * (need - guardDb);
             }
@@ -237,7 +250,7 @@ public:
                 guardDb *= 0.999;
             }
 
-            const float g = static_cast<float> (std::pow (10.0, (gainDb + guardDb) / 20.0));
+            const float g = static_cast<float> (std::pow (10.0, (offsetDb + gainDb + guardDb) / 20.0));
             for (int ch = 0; ch < numChannels; ++ch)
             {
                 float out = channels[ch][i];
@@ -260,6 +273,16 @@ public:
     // Nivel instantáneo de la puerta, para mostrarlo junto al umbral.
     float getGateDb() const noexcept  { return static_cast<float> (10.0 * std::log10 (gateSquare + 1e-12)); }
     bool isVoiced() const noexcept    { return voiced; }
+    // LEARN: mide el nivel medio de la voz (solo partes cantadas).
+    void startLearning() noexcept { learnSum = 0.0; learnCount = 0; learning = true; }
+    void stopLearning() noexcept  { learning = false; }
+    bool isLearning() const noexcept { return learning; }
+    // Nivel medio aprendido en dB (banda de voz, sin Gain), o NaN si no hubo voz.
+    double getLearnedLevelDb() const noexcept
+    {
+        return learnCount > 0 ? 10.0 * std::log10 (learnSum / (double) learnCount + 1e-20) : std::nan ("");
+    }
+
     float getGuardDb() const noexcept { return static_cast<float> (guardDb); }
     int getLookaheadSamples() const noexcept { return static_cast<int> (lookaheadMs * 0.001 * fs); }
     float getNoiseFloorDb() const noexcept { return static_cast<float> (10.0 * std::log10 (noiseFloor + 1e-12)); }
@@ -301,9 +324,13 @@ private:
     int holdLeft = 0;
     int relBlocked = 0;
 
+    bool learning = false;
+    double learnSum = 0.0;
+    long long learnCount = 0;
+
     std::vector<float> delay[maxChannels];
     int delayPos = 0;
-    double fastSquare = 0.0, guardDb = 0.0;
+    double fastSquare = 0.0, guardDb = 0.0, offsetDb = 0.0;
 
     std::array<double, numSegments> segMin {};
     double segCurMin = 1.0e9, noiseFloor = 0.0, chunkSum = 0.0;

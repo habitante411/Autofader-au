@@ -3,13 +3,14 @@
 Auto-fader (control automático de ganancia transparente) en formato Audio Unit para Logic Pro, hecho con JUCE.
 No comprime: mueve un único "fader" lento, como un ingeniero de mezcla, para mantener la voz en el nivel objetivo.
 
-## Estado: v0.4
+## Estado: v0.5
 - Target, Range + / Range −, Speed (Fast/Slow), Vocal Sensitivity.
 - Silencios: el plugin mide el ruido de fondo (mínimo de los últimos ~4 s) y solo considera voz lo que lo supera en 6 dB y el umbral Vocal. En silencios y ruido residual el fader se congela.
 - Write/Read de automatización (parámetro **Rider Gain**).
 - 9 presets de fábrica (menú de Logic y selector del plugin).
 - Studio (anticipación de 30 ms, Logic compensa la latencia) y Live (latencia 0).
 - Control de picos (Off / Suave / Fuerte): baja rápido la ganancia en ataques y explosivas que superan el Target en más de 9 dB (Suave, hasta −6 dB) o 6 dB (Fuerte, hasta −12 dB).
+- **Gain + LEARN**: ganancia fija que acerca la voz al Target, para que el rider (y la curva Rider Gain) trabaje alrededor de 0 dB. Pulsa LEARN, reproduce un trozo con voz (en Off o Write) y vuelve a pulsar: Gain = Target − nivel medio de la voz.
 - Pendiente: sidechain y Music Sensitivity.
 
 ## Escribir la automatización en Logic (Write/Read)

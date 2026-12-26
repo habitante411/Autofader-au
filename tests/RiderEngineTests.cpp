@@ -189,6 +189,21 @@ int main()
         check (off - soft > 4.0, "explosiva: Studio + picos Suave la baja > 4 dB", off - soft);
     }
 
+    {   // Voz muy por debajo del Target: sin Gain el rider se clava en el tope;
+        // con LEARN + Gain el rider trabaja alrededor de 0 dB.
+        RiderEngine e; e.prepare (48000); RiderSettings t = s; t.targetDb = -12.0f; e.setSettings (t);
+        auto x = voice (-29.0, 4.0); run (e, x);
+        check (e.getGainDb() > 5.9f, "voz -29, Target -12, sin Gain: rider en el tope", e.getGainDb());
+
+        RiderEngine l; l.prepare (48000); l.setSettings (t); l.startLearning();
+        auto y = voice (-29.0, 4.0); run (l, y); l.stopLearning();
+        const double learned = l.getLearnedLevelDb();
+        check (std::abs (learned + 29.0) < 0.5, "LEARN mide la voz (~ -29 dB)", learned);
+        t.gainOffsetDb = float (t.targetDb - learned); l.setSettings (t);
+        auto z = voice (-29.0, 4.0); run (l, z);
+        check (std::abs (l.getGainDb()) < 0.5f, "con Gain aprendido el rider queda ~0 dB", l.getGainDb());
+    }
+
     std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);
     return failures == 0 ? 0 : 1;
 }

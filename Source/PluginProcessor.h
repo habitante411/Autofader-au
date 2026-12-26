@@ -15,6 +15,7 @@ namespace ParamIDs
     inline constexpr auto riderGain = "riderGain"; // posición del fader, la que Logic graba
     inline constexpr auto mode      = "mode";      // Studio (lookahead) / Live (latencia 0)
     inline constexpr auto peakGuard = "peakGuard"; // Off / Suave / Fuerte
+    inline constexpr auto gain      = "gain";      // ganancia fija (la ajusta LEARN)
 }
 
 enum class AutoMode { Off = 0, Read = 1, Write = 2 };
@@ -66,6 +67,11 @@ public:
     bool  isVoiced() const noexcept   { return voiced.load(); }
     bool  isWriting() const noexcept  { return writing.load(); }
     float getGuardDb() const noexcept { return guardDb.load(); }
+
+    // LEARN: mientras está activo mide la voz; al pararlo ajusta Gain para
+    // que la voz llegue al Target y el rider trabaje alrededor de 0 dB.
+    void setLearning (bool on) { learnWanted.store (on); }
+    bool isLearning() const noexcept { return learnWanted.load(); }
     bool  isStudio() const noexcept   { return mode->load() < 0.5f; }
     AutoMode getAutoMode() const noexcept { return static_cast<AutoMode> (juce::roundToInt (autoMode->load())); }
 
@@ -85,6 +91,11 @@ private:
     std::atomic<float>* riderGain = nullptr;
     std::atomic<float>* mode      = nullptr;
     std::atomic<float>* peakGuard = nullptr;
+    std::atomic<float>* gain      = nullptr;
+    std::atomic<bool>   learnWanted { false };
+    bool                learnActive = false;          // hilo de audio
+    std::atomic<float>  learnedDb { 0.0f };
+    std::atomic<bool>   learnReady { false };
     std::atomic<int> reportedLatency { -1 };
     void updateLatency();
     juce::RangedAudioParameter* riderParam = nullptr;

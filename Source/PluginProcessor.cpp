@@ -17,6 +17,7 @@ AutoFaderProcessor::AutoFaderProcessor()
     riderParam = state.getParameter (ParamIDs::riderGain);
     mode      = state.getRawParameterValue (ParamIDs::mode);
     peakGuard = state.getRawParameterValue (ParamIDs::peakGuard);
+    gain      = state.getRawParameterValue (ParamIDs::gain);
 
     startTimerHz (50);
 }
@@ -54,6 +55,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoFaderProcessor::createLa
                                                         AudioParameterChoiceAttributes().withAutomatable (false)));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::peakGuard, 1 }, "Peak Control",
                                                         StringArray { "Off", "Suave", "Fuerte" }, 1));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::gain, 1 }, "Gain",
+                                                       NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f, dB));
     return layout;
 }
 
@@ -152,6 +155,18 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     s.vocalThreshDb = vocal->load();
     s.studio        = isStudio() && reportedLatency.load() > 0;
     s.peakGuard     = static_cast<autofader::PeakGuard> (juce::roundToInt (peakGuard->load()));
+    s.gainOffsetDb  = gain->load();
+
+    // LEARN (arranque y parada pedidos desde la interfaz)
+    const bool wantLearn = learnWanted.load();
+    if (wantLearn && ! learnActive) { engine.startLearning(); learnActive = true; }
+    else if (! wantLearn && learnActive)
+    {
+        engine.stopLearning();
+        learnActive = false;
+        const double lvl = engine.getLearnedLevelDb();
+        if (! std::isnan (lvl)) { learnedDb.store ((float) lvl); learnReady.store (true); }
+    }
     // Read: el fader sigue la curva de "Rider Gain" escrita en Logic.
     s.readMode       = getAutoMode() == AutoMode::Read;
     s.externalGainDb = riderGain->load();
@@ -172,6 +187,16 @@ void AutoFaderProcessor::timerCallback()
     // como si fuera un fader físico. Con la pista en Latch o Touch, Logic graba
     // esos movimientos en la automatización de "AutoFader > Rider Gain".
     updateLatency();
+
+    // Resultado de LEARN: Gain = Target - nivel medio de la voz.
+    if (learnReady.exchange (false))
+        if (auto* p = state.getParameter (ParamIDs::gain))
+        {
+            const float g = juce::jlimit (-24.0f, 24.0f, target->load() - learnedDb.load());
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (g));
+            p->endChangeGesture();
+        }
 
     if (riderParam == nullptr)
         return;

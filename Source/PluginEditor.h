@@ -101,9 +101,11 @@ private:
     ui::KnobCard target    { "TARGET",  "Nivel al que empuja", ui::colours::amber, " dB" };
     ui::KnobCard rangeUp   { "RANGE +", juce::CharPointer_UTF8 ("Subida máxima"),       ui::colours::amber, " dB" };
     ui::KnobCard rangeDown { "RANGE -", juce::CharPointer_UTF8 ("Bajada máxima"),       ui::colours::amber, " dB" };
-    ui::KnobCard music     { "MUSIC",   "Sigue a la base",     ui::colours::grey,  " %" };
+    ui::KnobCard gain      { "GAIN",    "",                    ui::colours::amber, " dB" };
+    juce::TextButton learn { "LEARN" };
     ui::KnobCard vocal     { "VOCAL",   "Umbral voz/ruido",    ui::colours::teal,  " dB" };
-    std::unique_ptr<SliderAttachment> targetAtt, rangeUpAtt, rangeDownAtt, vocalAtt;
+    std::unique_ptr<SliderAttachment> targetAtt, rangeUpAtt, rangeDownAtt, vocalAtt, gainAtt;
+    int pinnedTicks = 0; // tiempo con el rider en el tope (para sugerir LEARN)
 
     juce::Rectangle<int> headerArea, graphArea, riderArea, speedRow;
 
