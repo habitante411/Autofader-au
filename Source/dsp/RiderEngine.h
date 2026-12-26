@@ -45,6 +45,11 @@ struct RiderSettings
     // los picos (pico - 12 dB respecto al Target). Para bajar manda el RMS.
     Detection detection  = Detection::RmsPeak;
 
+    // Music Sensitivity (0..1): cuánto sigue el Target a la base (sidechain).
+    // Si la base sube respecto a su nivel medio (estribillo), sube la voz; si
+    // baja (estrofa íntima), la atenúa en proporción. Máximo ±6 dB.
+    float musicSens      = 0.0f;
+
     // Modo Read: el fader no se calcula, sigue la automatización (externalGainDb).
     bool  readMode       = false;
     float externalGainDb = 0.0f;
@@ -94,6 +99,7 @@ public:
         {
             hp1[ch].setHighPass (fs, 120.0); hp2[ch].setHighPass (fs, 120.0);
             lp[ch].setLowPass (fs, 8000.0);
+            scHp[ch].setHighPass (fs, 150.0); scLp[ch].setLowPass (fs, 8000.0);
             delay[ch].assign ((size_t) (lookaheadMs * 0.001 * fs) + 2, 0.0f);
         }
         reset();
@@ -110,6 +116,10 @@ public:
         fastSquare = 0.0;
         guardDb = 0.0;
         offsetDb = settings.gainOffsetDb;
+        for (int ch = 0; ch < maxChannels; ++ch) { scHp[ch].reset(); scLp[ch].reset(); }
+        musicShort = musicLong = -1.0;
+        musicOffsetDb = 0.0;
+        scChannels = nullptr; scNum = 0;
         meanSquare = -1.0; // sin medir todavía
         gateSquare = 0.0;
         gainDb = 0.0;
@@ -122,6 +132,9 @@ public:
     }
 
     void setSettings (const RiderSettings& s) { settings = s; }
+
+    // Sidechain del bloque siguiente (la base musical). nullptr o 0 canales = sin sidechain.
+    void setSidechain (const float* const* ch, int num) noexcept { scChannels = ch; scNum = std::min (num, maxChannels); }
 
     // Procesa en bloque. channels: punteros a cada canal (entrada = salida).
     void process (float* const* channels, int numChannels, int numSamples)
@@ -151,6 +164,8 @@ public:
         const double guardRel  = coef (120.0);
 
         const double offsetCoef = coef (50.0);
+        const double musShortCoef = coef (settings.speed == Speed::Fast ? 800.0 : 1500.0);
+        const double musLongCoef  = coef (15000.0);
         const double peakRel = coef (settings.speed == Speed::Fast ? 150.0 : 400.0);
 
         for (int i = 0; i < numSamples; ++i)
@@ -178,6 +193,35 @@ public:
                 double pk = 0.0;
                 for (int ch = 0; ch < numChannels; ++ch) pk = std::max (pk, (double) std::abs (channels[ch][i]));
                 instPeak = pk;
+            }
+
+            // Base musical (sidechain): nivel a corto plazo frente a su media larga.
+            if (scChannels != nullptr && scNum > 0)
+            {
+                double m = 0.0;
+                for (int ch = 0; ch < scNum; ++ch)
+                {
+                    const double x = scLp[ch].process (scHp[ch].process (scChannels[ch][i]));
+                    m += x * x;
+                }
+                m /= scNum;
+                if (musicShort < 0.0) musicShort = m;
+                musicShort += (1.0 - musShortCoef) * (m - musicShort);
+                if (musicShort > musicSilence)
+                {
+                    if (musicLong < 0.0) musicLong = musicShort;
+                    musicLong += (1.0 - musLongCoef) * (musicShort - musicLong);
+                }
+                if ((i & 63) == 0)
+                {
+                    const double d = (musicShort > musicSilence && musicLong > 0.0)
+                                   ? 10.0 * std::log10 (musicShort / musicLong) : 0.0;
+                    musicOffsetDb = std::clamp (settings.musicSens * d, -6.0, 6.0);
+                }
+            }
+            else if ((i & 63) == 0)
+            {
+                musicOffsetDb *= 0.99;
             }
 
             // Puerta de voz rápida con histéresis y hold: abre al superar el
@@ -246,7 +290,7 @@ public:
                 {
                     // Freno de picos: solo recorta la subida, nunca empuja a bajar
                     // por debajo de lo que pide el RMS.
-                    const double target = static_cast<double> (settings.targetDb) - offsetDb;
+                    const double target = static_cast<double> (settings.targetDb) + musicOffsetDb - offsetDb;
                     if (rmsDb < target) effDb = std::min (target, peakDb);
                 }
 
@@ -255,7 +299,7 @@ public:
                 if (learning) { learnSum += e; learnExtra += effDb - rmsDb; ++learnCount; }
 
                 const double levelDb = effDb + offsetDb;
-                const double wanted = std::clamp (static_cast<double> (settings.targetDb) - levelDb,
+                const double wanted = std::clamp (static_cast<double> (settings.targetDb) + musicOffsetDb - levelDb,
                                                   -static_cast<double> (settings.rangeDownDb),
                                                    static_cast<double> (settings.rangeUpDb));
                 const double c = wanted > gainDb ? faderUp : faderDn;
@@ -291,6 +335,10 @@ public:
             }
             if (++delayPos >= dlen) delayPos = 0;
         }
+
+        musicActive = scChannels != nullptr && musicShort > musicSilence;
+        scChannels = nullptr; // el sidechain se pasa en cada bloque
+        scNum = 0;
     }
 
     // Posición actual del fader virtual, en dB (para medidores y automatización).
@@ -310,6 +358,9 @@ public:
         return learnCount > 0 ? 10.0 * std::log10 (learnSum / (double) learnCount + 1e-20) + learnExtra / (double) learnCount
                               : std::nan ("");
     }
+
+    float getMusicOffsetDb() const noexcept { return static_cast<float> (musicOffsetDb); }
+    bool hasMusic() const noexcept { return musicActive; }
 
     float getGuardDb() const noexcept { return static_cast<float> (guardDb); }
     int getLookaheadSamples() const noexcept { return static_cast<int> (lookaheadMs * 0.001 * fs); }
@@ -351,6 +402,13 @@ private:
     bool voiced = false;
     int holdLeft = 0;
     int relBlocked = 0;
+
+    Biquad scHp[maxChannels], scLp[maxChannels];
+    const float* const* scChannels = nullptr;
+    int scNum = 0;
+    bool musicActive = false;
+    double musicShort = -1.0, musicLong = -1.0, musicOffsetDb = 0.0;
+    static constexpr double musicSilence = 1.0e-6; // -60 dB
 
     bool learning = false;
     double learnSum = 0.0, learnExtra = 0.0;

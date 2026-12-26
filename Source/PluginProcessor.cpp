@@ -4,7 +4,8 @@
 AutoFaderProcessor::AutoFaderProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
-                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+                          .withInput  ("Sidechain", juce::AudioChannelSet::stereo(), false)),
       state (*this, nullptr, "AutoFader", createLayout())
 {
     target    = state.getRawParameterValue (ParamIDs::target);
@@ -19,6 +20,7 @@ AutoFaderProcessor::AutoFaderProcessor()
     peakGuard = state.getRawParameterValue (ParamIDs::peakGuard);
     gain      = state.getRawParameterValue (ParamIDs::gain);
     detection = state.getRawParameterValue (ParamIDs::detection);
+    music     = state.getRawParameterValue (ParamIDs::music);
 
     startTimerHz (50);
 }
@@ -60,6 +62,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoFaderProcessor::createLa
                                                        NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f, dB));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::detection, 1 }, "Detection",
                                                         StringArray { "RMS", "RMS+Picos", "Picos" }, 1));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::music, 1 }, "Music Sensitivity",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f,
+                                                       AudioParameterFloatAttributes().withLabel ("%")));
     return layout;
 }
 
@@ -108,6 +113,63 @@ void AutoFaderProcessor::setCurrentProgram (int index)
     set (ParamIDs::rangeDown, p.rangeDown);
     set (ParamIDs::speed, (float) p.speed);
     set (ParamIDs::vocal, p.vocal);
+    ++presetVersion;
+}
+
+//==============================================================================
+namespace
+{
+    // Parámetros que guarda un preset (no la automatización ni el modo Read/Write).
+    const char* const presetParams[] = { ParamIDs::target, ParamIDs::rangeUp, ParamIDs::rangeDown, ParamIDs::speed,
+                                         ParamIDs::vocal, ParamIDs::mode, ParamIDs::peakGuard, ParamIDs::gain,
+                                         ParamIDs::detection, ParamIDs::music };
+}
+
+juce::File AutoFaderProcessor::getUserPresetFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+               .getChildFile ("Application Support").getChildFile ("AutoFader").getChildFile ("Presets");
+}
+
+juce::Array<juce::File> AutoFaderProcessor::getUserPresets() const
+{
+    auto files = getUserPresetFolder().findChildFiles (juce::File::findFiles, false, "*.xml");
+    files.sort();
+    return files;
+}
+
+bool AutoFaderProcessor::saveUserPreset (const juce::String& name)
+{
+    const auto clean = juce::File::createLegalFileName (name.trim());
+    if (clean.isEmpty())
+        return false;
+
+    juce::XmlElement xml ("AutoFaderPreset");
+    xml.setAttribute ("name", name.trim());
+    for (auto* id : presetParams)
+        if (auto* p = state.getParameter (id))
+            xml.setAttribute (id, p->convertFrom0to1 (p->getValue()));
+
+    auto folder = getUserPresetFolder();
+    folder.createDirectory();
+    return xml.writeTo (folder.getChildFile (clean + ".xml"));
+}
+
+bool AutoFaderProcessor::loadUserPreset (const juce::File& file)
+{
+    auto xml = juce::XmlDocument::parse (file);
+    if (xml == nullptr || ! xml->hasTagName ("AutoFaderPreset"))
+        return false;
+
+    for (auto* id : presetParams)
+        if (xml->hasAttribute (id))
+            if (auto* p = state.getParameter (id))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (p->convertTo0to1 ((float) xml->getDoubleAttribute (id)));
+                p->endChangeGesture();
+            }
+    return true;
 }
 
 //==============================================================================
@@ -116,7 +178,17 @@ bool AutoFaderProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
     const auto& out = layouts.getMainOutputChannelSet();
     if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo())
         return false;
-    return layouts.getMainInputChannelSet() == out;
+    if (layouts.getMainInputChannelSet() != out)
+        return false;
+
+    // Sidechain opcional: desactivado, mono o estéreo.
+    if (layouts.inputBuses.size() > 1)
+    {
+        const auto& sc = layouts.getChannelSet (true, 1);
+        if (! sc.isDisabled() && sc != juce::AudioChannelSet::mono() && sc != juce::AudioChannelSet::stereo())
+            return false;
+    }
+    return true;
 }
 
 void AutoFaderProcessor::prepareToPlay (double sampleRate, int)
@@ -141,8 +213,7 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 {
     juce::ScopedNoDenormals noDenormals;
 
-    for (int ch = getTotalNumInputChannels(); ch < getTotalNumOutputChannels(); ++ch)
-        buffer.clear (ch, 0, buffer.getNumSamples());
+    auto mainBuf = getBusBuffer (buffer, true, 0);
 
     bool isPlaying = false;
     if (auto* ph = getPlayHead())
@@ -160,6 +231,7 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     s.peakGuard     = static_cast<autofader::PeakGuard> (juce::roundToInt (peakGuard->load()));
     s.gainOffsetDb  = gain->load();
     s.detection     = static_cast<autofader::Detection> (juce::roundToInt (detection->load()));
+    s.musicSens     = music->load() / 100.0f;
 
     // LEARN (arranque y parada pedidos desde la interfaz)
     const bool wantLearn = learnWanted.load();
@@ -176,7 +248,17 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     s.externalGainDb = riderGain->load();
     engine.setSettings (s);
 
-    engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), buffer.getNumSamples());
+    // Base musical por sidechain (Logic: menú "Cadena lateral" de la cabecera del plugin).
+    if (auto* scBus = getBus (true, 1); scBus != nullptr && scBus->isEnabled())
+    {
+        auto sc = getBusBuffer (buffer, true, 1);
+        if (sc.getNumChannels() > 0)
+            engine.setSidechain (sc.getArrayOfReadPointers(), sc.getNumChannels());
+    }
+
+    engine.process (mainBuf.getArrayOfWritePointers(), mainBuf.getNumChannels(), mainBuf.getNumSamples());
+    musicOffset.store (engine.getMusicOffsetDb());
+    musicActive.store (engine.hasMusic());
 
     faderDb.store (engine.getGainDb());
     inputDb.store (engine.getLevelDb());

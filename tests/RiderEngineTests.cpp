@@ -228,6 +228,30 @@ int main()
         check (a < -5.0f && std::abs (a - b) < 0.05f, "voz fuerte con picos: baja igual que con RMS", a);
     }
 
+    {   // Sidechain: la base sube 8 dB en el estribillo -> la voz sube; baja -> la voz baja.
+        auto runMusic = [&] (float sens, double chorusDb)
+        {
+            RiderSettings t = s; t.musicSens = sens; t.rangeUpDb = 12.0f; t.rangeDownDb = 12.0f;
+            RiderEngine e; e.prepare (48000); e.setSettings (t);
+            auto v = voice (-18.0, 25.0);
+            auto m = sine (-30.0, 20.0, 400.0); append (m, sine (chorusDb, 5.0, 400.0));
+            float before = 0.0f;
+            for (size_t i = 0; i < v.size(); i += 256)
+            {
+                const int n = int (std::min<size_t> (256, v.size() - i));
+                const float* sc[1] = { m.data() + i };
+                float* ch[1] = { v.data() + i };
+                e.setSidechain (sc, 1); e.process (ch, 1, n);
+                if (i < size_t (20 * 48000)) before = e.getGainDb();
+            }
+            return e.getGainDb() - before;
+        };
+        const double up = runMusic (1.0f, -22.0), down = runMusic (1.0f, -38.0), off = runMusic (0.0f, -22.0);
+        check (up > 3.0, "estribillo (+8 dB en la base): la voz sube > 3 dB", up);
+        check (down < -3.0, "estrofa intima (-8 dB): la voz baja > 3 dB", down);
+        check (std::abs (off) < 0.3, "Music 0 %: la base no influye", off);
+    }
+
     std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);
     return failures == 0 ? 0 : 1;
 }

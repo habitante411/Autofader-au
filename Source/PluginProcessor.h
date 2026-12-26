@@ -17,6 +17,7 @@ namespace ParamIDs
     inline constexpr auto peakGuard = "peakGuard"; // Off / Suave / Fuerte
     inline constexpr auto gain      = "gain";      // ganancia fija (la ajusta LEARN)
     inline constexpr auto detection = "detection"; // RMS / RMS+Picos / Picos
+    inline constexpr auto music     = "music";     // Music Sensitivity 0..100 %
 }
 
 enum class AutoMode { Off = 0, Read = 1, Write = 2 };
@@ -56,6 +57,13 @@ public:
     const juce::String getProgramName (int) override;
     void changeProgramName (int, const juce::String&) override {}
 
+    // Presets del usuario: archivos .xml en ~/Library/Application Support/AutoFader/Presets
+    static juce::File getUserPresetFolder();
+    juce::Array<juce::File> getUserPresets() const;
+    bool saveUserPreset (const juce::String& name);
+    bool loadUserPreset (const juce::File& file);
+    int getPresetVersion() const noexcept { return presetVersion.load(); }
+
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
@@ -68,6 +76,8 @@ public:
     bool  isVoiced() const noexcept   { return voiced.load(); }
     bool  isWriting() const noexcept  { return writing.load(); }
     float getGuardDb() const noexcept { return guardDb.load(); }
+    float getMusicOffsetDb() const noexcept { return musicOffset.load(); }
+    bool  hasSidechainSignal() const noexcept { return musicActive.load(); }
 
     // LEARN: mientras está activo mide la voz; al pararlo ajusta Gain para
     // que la voz llegue al Target y el rider trabaje alrededor de 0 dB.
@@ -94,6 +104,9 @@ private:
     std::atomic<float>* peakGuard = nullptr;
     std::atomic<float>* gain      = nullptr;
     std::atomic<float>* detection = nullptr;
+    std::atomic<float>* music     = nullptr;
+    std::atomic<float>  musicOffset { 0.0f };
+    std::atomic<bool>   musicActive { false };
     std::atomic<bool>   learnWanted { false };
     bool                learnActive = false;          // hilo de audio
     std::atomic<float>  learnedDb { 0.0f };
@@ -111,6 +124,7 @@ private:
     std::atomic<bool>  writing { false };
     bool gestureOpen = false;
     int currentProgram = 0;
+    std::atomic<int> presetVersion { 0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AutoFaderProcessor)
 };

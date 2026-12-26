@@ -156,6 +156,10 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
 
     // Fases futuras: visibles con el diseño final, pero atenuadas e inactivas.
     // GAIN + LEARN: ganancia fija que acerca la voz al Target.
+    music.format = [] (double v) { return juce::String (juce::roundToInt (v)) + " %"; };
+    musicAtt = std::make_unique<SliderAttachment> (state, ParamIDs::music, music.slider);
+    addAndMakeVisible (music);
+
     gain.format = [] (double v) { return signedDb (v); };
     gainAtt = std::make_unique<SliderAttachment> (state, ParamIDs::gain, gain.slider);
     addAndMakeVisible (gain);
@@ -186,15 +190,10 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
     attachSegmented (peaks, ParamIDs::peakGuard, peaksAttachment);
     attachSegmented (detect, ParamIDs::detection, detectAttachment);
 
-    // Presets de fábrica (los mismos que muestra Logic en su menú).
+    // Presets: de fábrica (los mismos del menú de Logic) y los del usuario.
     presets.setTextWhenNothingSelected ("Presets");
-    for (int i = 0; i < processor.getNumPrograms(); ++i)
-        presets.addItem (processor.getProgramName (i), i + 1);
-    presets.onChange = [this]
-    {
-        if (const int id = presets.getSelectedId(); id > 0)
-            processor.setCurrentProgram (id - 1);
-    };
+    rebuildPresetMenu();
+    presets.onChange = [this] { presetChosen (presets.getSelectedId()); };
     presets.setColour (juce::ComboBox::backgroundColourId, ui::colours::well);
     presets.setColour (juce::ComboBox::outlineColourId, ui::colours::border);
     presets.setColour (juce::ComboBox::textColourId, ui::colours::text);
@@ -210,6 +209,97 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
 
     setSize (960, 600);
     startTimerHz (30);
+}
+
+void AutoFaderEditor::rebuildPresetMenu()
+{
+    presets.clear (juce::dontSendNotification);
+    presets.addSectionHeading (juce::CharPointer_UTF8 ("De fábrica"));
+    for (int i = 0; i < processor.getNumPrograms(); ++i)
+        presets.addItem (processor.getProgramName (i), i + 1);
+
+    userPresetFiles = processor.getUserPresets();
+    presets.addSeparator();
+    presets.addSectionHeading ("Mis presets");
+    for (int i = 0; i < userPresetFiles.size(); ++i)
+        presets.addItem (userPresetFiles[i].getFileNameWithoutExtension(), userBaseId + i);
+    if (userPresetFiles.isEmpty())
+        presets.addItem ("(ninguno)", 8999), presets.setItemEnabled (8999, false);
+
+    presets.addSeparator();
+    presets.addItem (juce::CharPointer_UTF8 ("Guardar ajustes actuales…"), saveId);
+    if (juce::isPositiveAndBelow (currentUserPreset, userPresetFiles.size()))
+        presets.addItem ("Borrar \"" + userPresetFiles[currentUserPreset].getFileNameWithoutExtension() + "\"", deleteId);
+
+    if (lastPresetId > 0)
+        presets.setSelectedId (lastPresetId, juce::dontSendNotification);
+}
+
+void AutoFaderEditor::presetChosen (int id)
+{
+    if (id <= 0)
+        return;
+
+    if (id <= processor.getNumPrograms())
+    {
+        processor.setCurrentProgram (id - 1);
+        return; // el temporizador actualiza la selección
+    }
+
+    if (id >= userBaseId && id < userBaseId + userPresetFiles.size())
+    {
+        currentUserPreset = id - userBaseId;
+        processor.loadUserPreset (userPresetFiles[currentUserPreset]);
+        lastPresetId = id;
+        rebuildPresetMenu(); // para mostrar la opción de borrar este preset
+        return;
+    }
+
+    // Acciones: volver a mostrar el preset que había mientras se resuelven.
+    presets.setSelectedId (lastPresetId, juce::dontSendNotification);
+    if (lastPresetId == 0)
+        presets.setText ({}, juce::dontSendNotification);
+
+    if (id == saveId)
+    {
+        askPresetName();
+    }
+    else if (id == deleteId && juce::isPositiveAndBelow (currentUserPreset, userPresetFiles.size()))
+    {
+        userPresetFiles[currentUserPreset].moveToTrash();
+        currentUserPreset = -1;
+        lastPresetId = 0;
+        rebuildPresetMenu();
+        presets.setText ({}, juce::dontSendNotification);
+    }
+}
+
+void AutoFaderEditor::askPresetName()
+{
+    auto* w = new juce::AlertWindow ("Guardar preset", "Nombre del preset:", juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", {}, {});
+    w->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<AutoFaderEditor> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int result)
+    {
+        if (safe == nullptr || result != 1)
+            return;
+        const auto name = w->getTextEditorContents ("name").trim();
+        if (name.isEmpty() || ! safe->processor.saveUserPreset (name))
+            return;
+
+        safe->rebuildPresetMenu();
+        const auto file = juce::File::createLegalFileName (name);
+        for (int i = 0; i < safe->userPresetFiles.size(); ++i)
+            if (safe->userPresetFiles[i].getFileNameWithoutExtension() == file)
+            {
+                safe->currentUserPreset = i;
+                safe->lastPresetId = userBaseId + i;
+                safe->rebuildPresetMenu();
+            }
+    }), true);
 }
 
 void AutoFaderEditor::attachSegmented (ui::Segmented& seg, const char* paramId,
@@ -243,13 +333,20 @@ void AutoFaderEditor::timerCallback()
     else if (pinnedTicks > 0) pinnedTicks = juce::jmax (0, pinnedTicks - 2);
     if (learn.getToggleState() != processor.isLearning())
         learn.setToggleState (processor.isLearning(), juce::dontSendNotification);
-    learn.setButtonText (processor.isLearning() ? juce::String (juce::CharPointer_UTF8 ("MIDIENDO… (PULSA)")) : juce::String ("LEARN"));
+    learn.setButtonText (processor.isLearning() ? juce::String (juce::CharPointer_UTF8 ("MIDIENDO…")) : juce::String ("LEARN"));
 
-    if (presets.getSelectedId() != processor.getCurrentProgram() + 1)
-        presets.setSelectedId (processor.getCurrentProgram() + 1, juce::dontSendNotification);
+    if (processor.getPresetVersion() != seenPresetVersion)
+    {
+        // Preset de fábrica elegido (aquí o desde el menú de Logic).
+        seenPresetVersion = processor.getPresetVersion();
+        currentUserPreset = -1;
+        lastPresetId = processor.getCurrentProgram() + 1;
+        presets.setSelectedId (lastPresetId, juce::dontSendNotification);
+    }
 
     faderHistory[(size_t) historyPos] = faderDb;
     voiceHistory[(size_t) historyPos] = gateDb;
+    musicHistory[(size_t) historyPos] = processor.getMusicOffsetDb();
     historyPos = (historyPos + 1) % historySize;
 
     repaint (graphArea);
@@ -275,7 +372,7 @@ void AutoFaderEditor::paint (juce::Graphics& g)
     g.drawText ("AutoFader", h.removeFromLeft (100), juce::Justification::centredLeft);
     g.setColour (colours::dim);
     g.setFont (mono (11.0f));
-    g.drawText ("v0.5", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
+    g.drawText ("v0.6", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
 
     const auto latency = mode.getBounds().withX (mode.getRight() + 14).withWidth (120);
     g.setColour (colours::dim);
@@ -331,7 +428,7 @@ void AutoFaderEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
 
     // Envolvente de la voz (nivel instantáneo, -70..0 dB) y curva del fader
     const float dx = b.getWidth() / (float) (historySize - 1);
-    juce::Path env, fader;
+    juce::Path env, fader, musicLine;
     juce::Array<juce::Point<float>> lower;
     for (int i = 0; i < historySize; ++i)
     {
@@ -343,6 +440,8 @@ void AutoFaderEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
 
         const float y = yForGain (faderHistory[(size_t) idx]);
         if (i == 0) fader.startNewSubPath (x, y); else fader.lineTo (x, y);
+        const float ym = yForGain (musicHistory[(size_t) idx]);
+        if (i == 0) musicLine.startNewSubPath (x, ym); else musicLine.lineTo (x, ym);
     }
     for (int i = lower.size(); --i >= 0;)
         env.lineTo (lower[i]);
@@ -352,6 +451,14 @@ void AutoFaderEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
     g.reduceClipRegion (b.toNearestInt().reduced (1));
     g.setColour (colours::voice.withAlpha (0.55f));
     g.fillPath (env);
+    if (processor.hasSidechainSignal())
+    {
+        juce::Path dashed;
+        const float d[] = { 3.0f, 3.0f };
+        juce::PathStrokeType (1.5f).createDashedStroke (dashed, musicLine, d, 2);
+        g.setColour (colours::grey);
+        g.fillPath (dashed);
+    }
     g.setColour (colours::amber);
     g.strokePath (fader, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.restoreState();
@@ -370,7 +477,9 @@ void AutoFaderEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
     };
     item (colours::amber, 3.0f, "Fader virtual", 1.0f);
     item (colours::voice, 8.0f, "Voz", 1.0f);
-    item (colours::grey, 3.0f, juce::String (juce::CharPointer_UTF8 ("Música (sidechain)")), futureAlpha);
+    const bool sc = processor.hasSidechainSignal();
+    item (colours::grey, 3.0f, sc ? juce::String (juce::CharPointer_UTF8 ("Música (sidechain) ")) + signedDb (processor.getMusicOffsetDb())
+                                  : juce::String (juce::CharPointer_UTF8 ("Música: sin sidechain")), sc ? 1.0f : futureAlpha);
 
     g.setColour (colours::dim);
     g.setFont (mono (11.0f));
@@ -521,8 +630,8 @@ void AutoFaderEditor::resized()
     content.removeFromBottom (16);
 
     const int gap = 12;
-    const int w = (content.getWidth() - gap * 4) / 5;
-    for (auto* k : { &target, &rangeUp, &rangeDown, &gain, &vocal })
+    const int w = (content.getWidth() - gap * 5) / 6;
+    for (auto* k : { &target, &rangeUp, &rangeDown, &gain, &music, &vocal })
     {
         k->setBounds (content.removeFromLeft (w));
         content.removeFromLeft (gap);
