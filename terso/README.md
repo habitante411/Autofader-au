@@ -1,9 +1,10 @@
 # Terso
 
-Supresor dinámico de resonancias (AU para Logic Pro), pensado para voz. JUCE 8, sin dependencias en el motor.
+Supresor dinámico de resonancias (AU para Logic Pro) para voz, instrumentos, buses y mezcla. JUCE 8, sin dependencias en el motor.
 
-- **Envolvente por armónicos**: sigue el tono de la voz y mide de armónico en armónico, para no confundir un armónico normal con una resonancia.
+- **Envolvente por armónicos**: sigue el tono y mide de armónico en armónico, para no confundir un armónico normal con una resonancia.
 - **Prominencia por los dos lados**: solo recorta lo que sobresale de sus vecinas a izquierda y derecha; el borde de una meseta no cuenta.
+- **Primer parcial protegido**: la fundamental de una nota o de un acorde no se toma por resonancia.
 - **Filtro FIR de fase mínima** renovado en cada bloque, sin latencia propia. Modo Estudio: 1408 muestras a 48 kHz (29 ms) de anticipación. Modo Directo: 0.
 - El resultado no depende del buffer: tiempo real y bounce dan el mismo audio.
 

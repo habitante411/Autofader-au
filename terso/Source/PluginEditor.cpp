@@ -217,7 +217,7 @@ void Graph::paint (juce::Graphics& g)
 
     if (n > 1)
     {
-        // Espectro de la voz (con +3 dB/oct para que se lea plano)
+        // Espectro de entrada (con +3 dB/oct para que se lea plano)
         const auto yLev = [&] (int b, float v)
         {
             const float t = v + 3.0f * (float) std::log2 (terso::Engine::bandHz (b) / 1000.0);
@@ -424,11 +424,11 @@ TersoEditor::TersoEditor (TersoProcessor& p)
       amount  (p, ParamIDs::amount, "Cantidad", u ("Cuánto se recorta lo que sobresale. Empieza en 30 y sube hasta que moleste menos."), colours::cut, true),
       sens    (p, ParamIDs::sensitivity, "Sensibilidad", u ("Cuánto tiene que sobresalir algo para tratarlo como resonancia. Más alto: detecta más."), colours::silk),
       detail  (p, ParamIDs::detail, "Detalle", u ("Bajo: recortes anchos y suaves. Alto: recortes finos, para silbidos y zumbidos."), colours::silk),
-      attack  (p, ParamIDs::attack, "Ataque", u ("Lo que tarda en actuar. Más lento deja pasar los ataques de sílaba."), colours::silk),
+      attack  (p, ParamIDs::attack, "Ataque", u ("Lo que tarda en actuar. Más lento deja pasar más los golpes y los comienzos de nota."), colours::silk),
       release (p, ParamIDs::release, u ("Recuperación"), u ("Lo que tarda en soltar cuando la resonancia desaparece."), colours::silk),
       maxCut  (p, ParamIDs::maxCut, "Tope", u ("Ningún recorte pasará de aquí."), colours::silk),
       maxTilt (p, ParamIDs::maxTilt, u ("Inclinación"), u ("Reparte el tope: a la izquierda permite más recorte en graves y menos en agudos; a la derecha, al revés."), colours::silk),
-      sib     (p, ParamIDs::sibilance, "Eses", u ("De-esser: baja las eses fuertes sin tocar las vocales. A 0 está apagado."), colours::sib),
+      sib     (p, ParamIDs::sibilance, "Eses", u ("De-esser: baja las eses fuertes sin tocar el resto. A 0 está apagado."), colours::sib),
       link    (p, ParamIDs::link, u ("Enlace estéreo"), u ("100 %: los dos canales reciben el mismo recorte. 0 %: cada uno el suyo."), colours::silk),
       mix     (p, ParamIDs::mix, "Mezcla", u ("Mezcla entre la señal original y la procesada."), colours::silk),
       output  (p, ParamIDs::output, "Salida", u ("Nivel final. El botón Igualar lo ajusta a lo que se ha perdido."), colours::silk),
@@ -468,12 +468,12 @@ TersoEditor::TersoEditor (TersoProcessor& p)
     copyAb.onClick = [this] { processor.copyToOtherSlot(); };
 
     compare.setButtonText ("Bypass"); compare.setClickingTogglesState (true);
-    compare.setTooltip (u ("Escucha la voz original, sin saltos ni cambio de latencia."));
+    compare.setTooltip (u ("Escucha la señal original, sin saltos ni cambio de latencia."));
     compare.setColour (juce::TextButton::buttonOnColourId, colours::text);
     compareAtt = std::make_unique<ButtonAtt> (processor.getState(), ParamIDs::bypass, compare);
 
     listen.setButtonText (u ("Escuchar lo que quita")); listen.setClickingTogglesState (true);
-    listen.setTooltip (u ("Si aquí se entiende bien la voz, te estás pasando."));
+    listen.setTooltip (u ("Si aquí se reconoce bien la música o la voz, te estás pasando."));
     listen.setColour (juce::TextButton::buttonOnColourId, colours::cut);
     listenAtt = std::make_unique<ButtonAtt> (processor.getState(), ParamIDs::delta, listen);
 

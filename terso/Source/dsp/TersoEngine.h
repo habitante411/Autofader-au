@@ -7,10 +7,10 @@
 #include <cstring>
 #include <vector>
 
-// Motor de Terso: supresor dinámico de resonancias pensado para voz. Sin JUCE.
+// Motor de Terso: supresor dinámico de resonancias para voz, instrumentos y mezcla. Sin JUCE.
 //
 //  1. Análisis con dos ventanas (larga para graves y medios, corta para agudos).
-//  2. Seguimiento del tono de la voz. La envolvente se mide de armónico en
+//  2. Seguimiento del tono de la voz o del instrumento. La envolvente se mide de armónico en
 //     armónico, así un armónico normal no se confunde con una resonancia.
 //  3. Referencia: nivel que tendría cada zona según sus vecinas. Lo que
 //     sobresale por encima del umbral es resonancia y se recorta.
@@ -41,7 +41,7 @@ struct Settings
     float maxCutDb = 9.0f;     // tope de recorte
     float maxCutTilt = 0.0f;    // -100 (más tope en graves) .. +100 (más en agudos)
     float sibilance = 0.0f;     // 0..100
-    float lowHz = 140.0f, highHz = 18000.0f;
+    float lowHz = 100.0f, highHz = 18000.0f;
     std::array<Node, kNodes> nodes {};
     bool  firm = false;         // Natural / Firme
     bool  live = false;         // latencia 0
@@ -172,10 +172,8 @@ public:
     std::atomic<bool>  scActive { false };
 
 private:
-    #ifndef TERSO_HARM
- #define TERSO_HARM 0.16f
-#endif
-    static constexpr float kHarm = TERSO_HARM;
+        static constexpr float kHarm = 0.16f;
+    static constexpr float kFundamental = 18.0f;
     static constexpr double kBothSides = 0.85;
     static constexpr double kFMin = 40.0;
     static constexpr int    kAcf = 1024;
@@ -501,7 +499,7 @@ private:
         std::array<float, kAcf> t {};
         fftAcf.inverse (a.data(), z.data(), t.data());
         const float fsL = binHz * kAcf;
-        const int lo = std::max (4, (int) (fsL / 1050.0f)), hi = std::min (kAcf / 2 - 2, (int) (fsL / 70.0f));
+        const int lo = std::max (3, (int) (fsL / 1500.0f)), hi = std::min (kAcf / 2 - 2, (int) (fsL / 70.0f));
         float best = 0; int bi = 0;
         const auto val = [&] (int i) { return t[(size_t) i] / (t[0] + 1.0e-9f) / winAcf[set.live ? 1 : 0][(size_t) i]; };
         std::array<float, kAcf / 2> v {};
@@ -520,9 +518,6 @@ private:
         }
         const float target = voicing > 0.3f ? std::max (90.0f, f0) : kUnvoicedWidth;
         widthHz += 0.35f * (target - widthHz);
-#ifdef TERSO_BLIND
-        widthHz = 12.0f;
-#endif
         uiF0.store (voicing > 0.5f ? f0 : 0.0f);
     }
 
@@ -633,13 +628,15 @@ private:
         if (c == 0)
             for (int b = 0; b < numBands; ++b) uiLevel[(size_t) b].store (L[(size_t) b], std::memory_order_relaxed);
 
-        // Por debajo del tono de la voz solo hay ruido: se rellena con el nivel
-        // del primer armónico para que este no parezca una resonancia.
-        if (voicing > 0.3f)
+        // El primer parcial de la música (de una nota o de un acorde) destaca siempre,
+        // porque por debajo solo hay ruido. Se rellena ese hueco con su mismo nivel
+        // para que no parezca una resonancia.
         {
-            const int bf = std::clamp ((int) std::lround (kBandsPerOct * std::log2 (f0 / kFMin)), 0, numBands - 1);
-            const float h1 = L[(size_t) bf];
-            for (int b = 0; b < bf; ++b) L[(size_t) b] = std::max (L[(size_t) b], h1 + 3.0f * (voicing - 1.0f) * (float) (bf - b));
+            float top = -200.0f; int bf = 0;
+            for (int b = 0; b < numBands; ++b) top = std::max (top, L[(size_t) b]);
+            while (bf < numBands - 1 && L[(size_t) bf] < top - kFundamental) ++bf;
+            while (bf < numBands - 1 && L[(size_t) bf + 1] > L[(size_t) bf]) ++bf; // hasta su cima
+            for (int b = 0; b < bf; ++b) L[(size_t) b] = std::max (L[(size_t) b], L[(size_t) bf]);
         }
 
         const float det01 = std::clamp (set.detail * 0.01f, 0.0f, 1.0f);

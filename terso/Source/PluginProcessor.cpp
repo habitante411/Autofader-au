@@ -53,7 +53,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout TersoProcessor::createLayout
     add (ParamIDs::maxCut,      "Tope",           { 0, 30, 0.1f }, 9, "dB", 1);
     add (ParamIDs::maxTilt,     "Inclinación del tope", { -100, 100, 1 }, 0, "%");
     add (ParamIDs::sibilance,   "Eses",           { 0, 100, 0.1f }, 0, "%");
-    add (ParamIDs::lowHz,       "Zona desde",     skewed (40, 8000, 500, 1), 140, "Hz");
+    add (ParamIDs::lowHz,       "Zona desde",     skewed (40, 8000, 500, 1), 100, "Hz");
     add (ParamIDs::highHz,      "Zona hasta",     skewed (200, 20000, 5000, 1), 18000, "Hz");
     add (ParamIDs::link,        "Enlace estéreo", { 0, 100, 1 }, 100, "%");
     add (ParamIDs::mix,         "Mezcla",         { 0, 100, 0.1f }, 100, "%");
@@ -88,17 +88,22 @@ const std::vector<FactoryPreset>& TersoProcessor::factoryPresets()
 {
     static const std::vector<FactoryPreset> p {
         //                                  cant sens det  atq  rec  tope eses  desde hasta  firme sc     nodo
-        { "Voz natural (punto de partida)",  30, 60, 50, 15, 150,  9,  0, 140, 18000, false, false, 0, 0, 1 },
+        { "Punto de partida",                30, 60, 50, 15, 150,  9,  0, 100, 18000, false, false, 0, 0, 1 },
+        { "Voz natural",                     28, 60, 50, 15, 150,  8, 15, 140, 18000, false, false, 0, 0, 1 },
         { "Voz brillante de condensador",    35, 60, 50, 12, 150,  8, 30, 500, 18000, false, false, 5000, 3, 1.5f },
         { "Voz dura en 2-5 kHz",             40, 62, 45, 10, 130,  9,  0, 300, 16000, false, false, 3000, 5, 1.3f },
         { "Voz nasal",                       38, 66, 45, 18, 200,  8,  0, 300, 12000, false, false, 1100, 6, 1.2f },
-        { "Sala pequeña / voz acajonada",    40, 66, 55, 20, 260, 10,  0, 120, 6000,  false, false, 350, 6, 1.6f },
+        { "Sala pequeña / sonido acajonado", 40, 66, 55, 20, 260, 10,  0, 120, 6000,  false, false, 350, 6, 1.6f },
         { "Gritos y notas fuertes",          35, 58, 40,  8, 120,  9, 20, 200, 16000, true,  false, 0, 0, 1 },
-        { "Solo eses",                        0, 60, 50,  5, 80,  12, 55, 140, 18000, false, false, 0, 0, 1 },
+        { "Solo eses",                        0, 60, 50,  5, 80,  12, 55, 100, 18000, false, false, 0, 0, 1 },
         { "Coros y dobles",                  48, 68, 40, 12, 180, 12, 40, 200, 18000, false, false, 0, 0, 1 },
-        { "Guitarra acústica",               35, 60, 60, 25, 220,  9,  0, 120, 14000, false, false, 0, 0, 1 },
+        { "Guitarra acústica",               35, 60, 60, 25, 220,  9,  0, 100, 14000, false, false, 0, 0, 1 },
+        { "Guitarra eléctrica distorsionada", 45, 64, 45, 10, 140, 10, 0, 200, 12000, false, false, 3500, 4, 1.5f },
+        { "Piano y teclados",                22, 50, 55, 30, 280,  6,  0, 150, 12000, false, false, 0, 0, 1 },
+        { "Cuerda y metales",                32, 58, 45, 20, 200,  8,  0, 400, 14000, false, false, 3000, 3, 2 },
+        { "Batería: ambiente y buses",       35, 58, 55, 30, 160,  8,  0, 200, 16000, false, false, 0, 0, 1 },
         { "Platos y hi-hat",                 40, 62, 80, 30, 180, 10,  0, 1000, 20000, false, false, 0, 0, 1 },
-        { "Bus de mezcla (muy suave)",       16, 55, 35, 30, 300,  4,  0, 150, 18000, false, false, 0, 0, 1 },
+        { "Mezcla completa (muy suave)",     16, 55, 35, 30, 300,  4,  0, 150, 18000, false, false, 0, 0, 1 },
         { "Hueco para la voz (cadena lateral)", 45, 85, 10, 15, 180, 6, 0, 250, 8000, false, true, 0, 0, 1 },
     };
     return p;

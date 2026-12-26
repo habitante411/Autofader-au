@@ -120,6 +120,21 @@ int main()
         double a = 0, b = 0, c = 0, d = 0; for (size_t i = 48000; i + (size_t) lat < x.size(); ++i) { const size_t ph = i % 48000; const double q = x[i], w = o.l[i + (size_t) lat]; if (ph > 40000) { a += q * q; b += w * w; } else if (ph > 6000 && ph < 36000) { c += q * q; d += w * w; } }
         check (10 * std::log10 (b / a) < -2.5, "Eses baja las eses (dB)", 10 * std::log10 (b / a)); check (std::abs (10 * std::log10 (d / c)) < 0.2, "y no toca las vocales (dB)", 10 * std::log10 (d / c));
     }
+    {   // Uso general: material que no es una voz.
+        std::mt19937 g (21); std::normal_distribution<float> nd (0, 1);
+        Buf pink (144000); double a = 0, b = 0, c = 0;
+        for (auto& q : pink) { const double w = nd (g); a = 0.99765 * a + w * 0.0990460; b = 0.963 * b + w * 0.2965164; c = 0.57 * c + w * 1.0526913; q = (float) (0.03 * (a + b + c + w * 0.1848)); }
+        const auto pn = run (base, sr, pink); check (pn.meanMax < 2.5f, "ruido rosa casi intacto", pn.meanMax);
+        const auto pr = run (base, sr, peak (pink, sr, 2400, 8, 12)); check (cutAt (pr, 2400) > 3.0f, "resonancia en material sin tono", cutAt (pr, 2400));
+        Buf dr (144000, 0.0f); for (size_t i = 0; i < dr.size(); ++i) dr[i] = nd (g) * 0.3f * (float) std::exp (-(double) (i % 12000) / 1500.0);
+        const auto drc = run (base, sr, peak (dr, sr, 900, 12, 14)), drl = run (base, sr, dr); check (cutAt (drc, 900) > cutAt (drl, 900) + 2.5f, "anillo de una caja", cutAt (drc, 900));
+        Buf ch (144000, 0.0f); for (double f : { 130.8, 196.0, 261.6, 329.6, 392.0 }) for (int k = 1; k * f < 9000; ++k) for (size_t i = 0; i < ch.size(); ++i) ch[i] += (float) (0.03 / k * std::sin (2 * M_PI * std::fmod (k * f * (double) i / sr, 1.0) + k));
+        const auto cc = run (base, sr, ch), cr = run (base, sr, peak (ch, sr, 2500, 10, 12));
+        check (cutAt (cr, 2500) > cutAt (cc, 2500) + 2.0f, "resonancia dentro de un acorde", cutAt (cr, 2500));
+        check (cutAt (cc, 130.8) < 1.0f, "la nota más grave del acorde no se toca", cutAt (cc, 130.8));
+        Buf q = v; for (auto& s1 : q) s1 *= 0.03f; const auto lo = run (base, sr, q), hi2 = run (base, sr, v);
+        check (std::abs (cutAt (lo, 3100) - cutAt (hi2, 3100)) < 0.3f, "Natural actúa igual 30 dB más bajo", cutAt (lo, 3100) - cutAt (hi2, 3100));
+    }
     {   // Robustez: basura, silencio y cambios de ajustes sin clics.
         Buf x = v; x[5000] = NAN; x[6000] = INFINITY; const auto o = run (base, sr, x); bool fin = true; for (float q : o.l) fin = fin && std::isfinite (q); check (fin, "NaN e infinito no rompen el sonido");
         Buf z (96000, 0.0f); const auto s0 = run (base, sr, z); double m = 0; for (float q : s0.l) m = std::max (m, (double) std::abs (q)); check (m == 0, "silencio = silencio", m);
