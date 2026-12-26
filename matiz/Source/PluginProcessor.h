@@ -138,7 +138,7 @@ private:
 
     // Audio -> analizador: entrada, salida y cadena lateral, en mono
     juce::AbstractFifo fifo { 1 << 16 }; std::vector<float> fifoData; std::array<std::vector<float>, 3> scratch, ring;
-    std::vector<float> monoIn; int fftSize = 4096; matiz::RealFft fft; std::vector<float> win, fr, fi, ft; double rate = 48000;
+    std::vector<float> monoIn; int fftSize = 4096; matiz::RealFft fft; std::vector<float> win, fr, fi, ft; double rate = 48000, unmaskRate = 0;
     std::atomic<bool> fresh { false };
     juce::String trackName; juce::CriticalSection nameLock;
 

@@ -325,7 +325,8 @@ void MatizProcessor::pullAnalyser()
     {
         fftSize = rate > 100000 ? 32768 : rate > 50000 ? 16384 : 8192; fft.prepare (fftSize); win.resize ((size_t) fftSize);
         for (int i = 0; i < fftSize; ++i) win[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * ((float) i + 0.5f) / (float) fftSize);
-        for (auto& r : ring) r.assign ((size_t) fftSize, 0); fr.assign ((size_t) (fftSize / 2 + 1), 0); fi = fr; ft.assign ((size_t) fftSize, 0); unmasker.prepare (rate);
+        for (auto& r : ring) r.assign ((size_t) fftSize, 0); fr.assign ((size_t) (fftSize / 2 + 1), 0); fi = fr; ft.assign ((size_t) fftSize, 0);
+        if (rate != unmaskRate) { unmasker.prepare (rate); unmaskRate = rate; } // parar y arrancar no borra lo ya escuchado
     }
     const int n = fifo.getNumReady(); if (n == 0) return;
     for (auto& s : scratch) s.resize ((size_t) n);

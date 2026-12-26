@@ -485,7 +485,7 @@ MatizView::MatizView (MatizProcessor& shown, MatizEditor& ed)
     button (viewB, "Vista", "Escala, analizador, teclado de notas y tamaño.", [this] { viewMenu(); });
     button (sketchB, "Dibujar", "Dibuja la curva de un trazo y Matiz la convierte en bandas.", [this] { graph.sketching = sketchB.getToggleState(); }); sketchB.setClickingTogglesState (true); graph.onSketchDone = [this] { sketchB.setToggleState (false, juce::dontSendNotification); };
     button (matchB, "Igualar", "Acerca el tono de esta pista al de una referencia: un archivo, la cadena lateral u otra pista.", [this] { matchMenu(); });
-    button (holeB, "Hacer hueco", "Escucha la pista de la cadena lateral (por ejemplo la voz) y propone bandas dinámicas para que esta no la tape.", [this] { holeOpen = ! holeOpen; holeHidden = ! holeOpen; layoutUnmask(); });
+    button (holeB, "Hacer hueco", "Escucha la pista de la cadena lateral (por ejemplo la voz) y propone bandas dinámicas para que esta no la tape.", [this] { if (! holeOpen) graph.select ({}); holeOpen = ! holeOpen; holeHidden = ! holeOpen; layoutUnmask(); });
     button (bypass, "Bypass", "Escucha la señal original, sin saltos ni cambio de latencia.", {}); bypass.setClickingTogglesState (true); bypassAtt = std::make_unique<ButtonAtt> (p.getState(), ParamIDs::bypass, bypass);
     button (autoB, "Auto", "Autoganancia: compensa el volumen que añade o quita la curva. Se calcula de los ajustes, así que no se mueve con la música.", {}); autoB.setClickingTogglesState (true); autoAtt = std::make_unique<ButtonAtt> (p.getState(), ParamIDs::autoGain, autoB);
     button (invertB, "Fase", "Invierte la polaridad de la salida.", {}); invertB.setClickingTogglesState (true); invertAtt = std::make_unique<ButtonAtt> (p.getState(), ParamIDs::invert, invertB);
@@ -518,7 +518,7 @@ MatizView::MatizView (MatizProcessor& shown, MatizEditor& ed)
         auto list = graph.selection; for (int b : list) { p.setBand (b, fDyn, (float) v); if (v > 0 && p.getBand (b, fRange) == 0) { p.setBand (b, fRelative, 1); p.setBand (b, fThresh, v == 2 ? 7.0f : -12.0f); p.setBand (b, fRange, p.getBand (b, fGain) > 0 ? -p.getBand (b, fGain) : -5.0f); } }
         refreshPanel();
     };
-    graph.onSelection = [this] { refreshPanel(); };
+    graph.onSelection = [this] { if (holeOpen && ! graph.selection.isEmpty()) { holeOpen = false; holeHidden = true; layoutUnmask(); } refreshPanel(); };
     seenPreset = p.getPresetVersion(); rebuildPresets(); if (seenPreset > 0) presets.setSelectedId (p.getCurrentProgram() + 1, juce::dontSendNotification);
     refreshPanel();
 }
@@ -549,7 +549,7 @@ void MatizView::refreshPanel()
 void MatizView::tick()
 {
     // La cadena lateral trae otra pista y hay propuesta: se enseña sola, sin aplicar nada
-    const auto st = p.unmasker.getState(); if (st == Unmasker::State::ready && ! p.unmaskDone) { if (chosen.size() != p.unmasker.proposals.size()) chosen.assign (p.unmasker.proposals.size(), true); if (! holeOpen && ! holeHidden) { holeOpen = true; layoutUnmask(); } }
+    const auto st = p.unmasker.getState(); if (st == Unmasker::State::ready && ! p.unmaskDone) { if (chosen.size() != p.unmasker.proposals.size()) chosen.assign (p.unmasker.proposals.size(), true); if (! holeOpen && ! holeHidden && graph.selection.isEmpty()) { holeOpen = true; layoutUnmask(); } }
     graph.ghosts.clear(); if (holeOpen && st == Unmasker::State::ready && ! p.unmaskDone) for (size_t i = 0; i < p.unmasker.proposals.size(); ++i) if (chosen[i]) graph.ghosts.push_back (p.unmasker.proposals[i]);
     holeB.setToggleState (holeOpen, juce::dontSendNotification);
     if (graph.compareWith != nullptr && ! MatizProcessor::others (&p).contains (graph.compareWith)) graph.compareWith = nullptr;
@@ -572,13 +572,14 @@ void MatizView::tick()
 
 juce::String MatizView::unmaskText() const
 {
+    if (p.unmaskDone) return u ("Propuesta aplicada: esta pista cede solo cuando suena la otra. Con Buscar otra vez vuelve a escuchar contando con lo ya aplicado.");
     if (! p.sidechainOn() || p.unmasker.getState() == Unmasker::State::waiting) return u ("Pon Matiz en la pista que debe ceder (la guitarra) y elige la que quieres que se oiga (la voz) en Cadena lateral, arriba a la derecha de la ventana. Luego dale a reproducir.");
     switch (p.unmasker.getState())
     {
         case Unmasker::State::copy: return u ("Por la cadena lateral llega esta misma pista, no otra. Elige la voz, o la pista que quieras destacar, en Cadena lateral.");
         case Unmasker::State::listening: return u ("Escuchando las dos pistas a la vez… ") + juce::String (juce::roundToInt (p.unmasker.progress() * 100)) + " %";
         case Unmasker::State::nothing: return u ("No se tapan: no hace falta tocar nada.");
-        default: return p.unmaskDone ? u ("Propuesta aplicada. Solo actúa cuando suena la otra pista.") : u ("Aquí es donde esta pista tapa a la otra. Cederá solo cuando suene:");
+        default: return u ("Aquí es donde esta pista tapa a la otra. Si aplicas estas bandas, cederá solo cuando la otra suene. Clic en una para quitarla o ponerla.");
     }
 }
 
@@ -599,7 +600,7 @@ void MatizView::paint (juce::Graphics& g)
     const auto pan = [&] (juce::Rectangle<int> r) { g.setColour (colours::panel); g.fillRoundedRectangle (r.toFloat(), 12); };
     if (band >= 0) { pan ({ 16, 512, 566, 206 }); if (mode.isVisible()) pan ({ 592, 512, 632, 206 }); g.setColour (hueFor (p.getBand (band, fHz))); g.fillEllipse (30, 524, 26, 26); g.setColour (colours::bg); g.setFont (font (14, true)); g.drawText (juce::String (band + 1), 30, 524, 26, 26, juce::Justification::centred);
         if (graph.selection.size() > 1) { g.setColour (colours::muted); g.setFont (font (13)); g.drawText ("+" + juce::String (graph.selection.size() - 1), 60, 524, 30, 26, juce::Justification::centredLeft); }
-        if (mode.isVisible() && ! wasDyn) { g.setColour (colours::dim); g.setFont (font (14)); g.drawFittedText (u ("Banda fija. Elige Dinámica para que se mueva con el nivel, o Espectral para que solo baje lo que sobresale dentro de ella."), 640, 570, 536, 100, juce::Justification::centred, 3); } }
+        if (mode.isVisible() && ! wasDyn) { g.setColour (colours::dim); g.setFont (font (14)); g.drawFittedText (u ("Banda fija. Elige Dinámica para que se mueva con el nivel, o Espectral para que solo baje lo que sobresale dentro de ella."), 640, 570, 536, 100, juce::Justification::centred, 3, 1.0f); } }
     else
     {
         pan ({ 16, 512, 1208, 206 }); g.setColour (colours::text); g.setFont (font (17, true)); g.drawText (u ("Doble clic en la gráfica para crear una banda"), 16, 548, 1208, 26, juce::Justification::centred);
@@ -624,22 +625,22 @@ void MatizView::resized()
     const int mx = density.isVisible() ? 978 : 890; meter.setBounds (mx, 562, 1212 - mx - 74, 42); measureB.setBounds (1144, 574, 68, 26); react.setBounds (890, 614, 322, 26); freeB.setBounds (890, 660, 104, 28); scLow.setBounds (1002, 652, 106, 40); scHigh.setBounds (1110, 652, 106, 40);
     for (auto* k : { &scLow, &scHigh }) k->slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 56, 18);
     sketchB.setBounds (16, 733, 84, 32); matchB.setBounds (106, 733, 82, 32); holeB.setBounds (194, 733, 116, 32); character.setBounds (334, 733, 204, 32); drive.setBounds (546, 728, 130, 40); scale.setBounds (686, 728, 130, 40); balance.setBounds (826, 728, 126, 40); output.setBounds (962, 728, 140, 40); autoB.setBounds (1108, 733, 66, 32); invertB.setBounds (1178, 733, 46, 32);
-    const int n = p.unmasker.getState() == Unmasker::State::ready && ! p.unmaskDone ? (int) p.unmasker.proposals.size() : 0; card = holeOpen ? juce::Rectangle<int> (30, 68, 400, n > 0 ? 152 + n * 30 : 140) : juce::Rectangle<int>();
-    rows.clear(); for (int i = 0; i < n; ++i) rows.push_back ({ card.getX() + 12, card.getY() + 62 + i * 30, card.getWidth() - 24, 28 });
-    auto foot = card.reduced (14).removeFromBottom (28); intensity.setBounds (card.getX() + 14, foot.getY() - 38, card.getWidth() - 28, 28); if (n > 0) { applyB.setBounds (foot.removeFromLeft (110)); foot.removeFromLeft (8); } laterB.setBounds (foot.removeFromLeft (138)); foot.removeFromLeft (8); closeB.setBounds (foot.removeFromLeft (90)); cardLayer.setBounds (card);
+    const int n = p.unmasker.getState() == Unmasker::State::ready && ! p.unmaskDone ? (int) p.unmasker.proposals.size() : 0; card = holeOpen ? juce::Rectangle<int> (16, 512, 1208, 206) : juce::Rectangle<int>();
+    rows.clear(); for (int i = 0; i < n; ++i) rows.push_back ({ card.getX() + 560, card.getY() + 18 + i * 44, card.getWidth() - 580, 38 });
+    auto foot = card.reduced (16).removeFromLeft (500).removeFromBottom (30); intensity.setBounds (foot.getX(), foot.getY() - 42, 330, 30); if (n > 0) { applyB.setBounds (foot.removeFromLeft (120)); foot.removeFromLeft (8); } laterB.setBounds (foot.removeFromLeft (150)); foot.removeFromLeft (8); closeB.setBounds (foot.removeFromLeft (90)); cardLayer.setBounds (card);
 }
 
 void MatizView::paintCard (juce::Graphics& g)
 {
     const auto b = cardLayer.getLocalBounds().toFloat(); g.setColour (colours::panel.withAlpha (0.97f)); g.fillRoundedRectangle (b, 12); g.setColour (colours::side.withAlpha (0.7f)); g.drawRoundedRectangle (b.reduced (0.6f), 12, 1.2f);
-    g.setColour (colours::text); g.setFont (font (16, true)); g.drawText ("Hacer hueco", 14, 8, 200, 22, juce::Justification::centredLeft);
-    g.setColour (colours::muted); g.setFont (font (13)); g.drawFittedText (unmaskText(), 14, 30, card.getWidth() - 28, rows.empty() ? 62 : 32, juce::Justification::topLeft, 4, 1.0f);
+    g.setColour (colours::text); g.setFont (font (16, true)); g.drawText ("Hacer hueco", 16, 14, 300, 22, juce::Justification::centredLeft);
+    g.setColour (colours::muted); g.setFont (font (14)); g.drawFittedText (unmaskText(), 16, 42, rows.empty() ? card.getWidth() - 32 : 510, 60, juce::Justification::topLeft, 4, 1.0f);
     for (size_t i = 0; i < rows.size() && i < p.unmasker.proposals.size() && i < chosen.size(); ++i)
     {
         const auto r = rows[i].translated (-card.getX(), -card.getY()); const auto& q = p.unmasker.proposals[i]; g.setColour (colours::well); g.fillRoundedRectangle (r.toFloat(), 7);
         const auto box = juce::Rectangle<float> (15, 15).withCentre ({ (float) r.getX() + 16, (float) r.getCentreY() }); g.setColour (colours::side); if (chosen[i]) { g.fillRoundedRectangle (box, 4); g.setColour (colours::bg); g.setFont (font (12, true)); g.drawText (juce::String ((int) i + 1), box, juce::Justification::centred); } else g.drawRoundedRectangle (box, 4, 1.2f);
-        g.setColour (chosen[i] ? colours::text : colours::dim); g.setFont (font (13, true)); g.drawText (hzText (q.freq), r.getX() + 32, r.getY(), 76, r.getHeight(), juce::Justification::centredLeft); g.drawText (signedDb (q.range), r.getX() + 108, r.getY(), 64, r.getHeight(), juce::Justification::centredLeft);
-        g.setFont (font (13)); g.setColour (colours::muted); g.drawText ("tapada " + juce::String (juce::roundToInt (q.maskedBefore)) + u (" % → ") + juce::String (juce::roundToInt (q.maskedAfter)) + " %", r.withTrimmedLeft (176), juce::Justification::centredLeft);
+        g.setColour (chosen[i] ? colours::text : colours::dim); g.setFont (font (13, true)); g.drawText (hzText (q.freq), r.getX() + 40, r.getY(), 90, r.getHeight(), juce::Justification::centredLeft); g.drawText (signedDb (q.range), r.getX() + 140, r.getY(), 90, r.getHeight(), juce::Justification::centredLeft);
+        g.setFont (font (13)); g.setColour (colours::muted); g.drawText ("la otra pista queda tapada el " + juce::String (juce::roundToInt (q.maskedBefore)) + u (" % del tiempo → ") + juce::String (juce::roundToInt (q.maskedAfter)) + " %", r.withTrimmedLeft (250), juce::Justification::centredLeft);
     }
 }
 
