@@ -19,6 +19,7 @@ namespace autofader
 
 enum class Speed { Fast, Slow };
 enum class PeakGuard { Off, Soft, Strong };
+enum class Detection { Rms, RmsPeak, Peak };
 
 struct RiderSettings
 {
@@ -38,6 +39,10 @@ struct RiderSettings
     // Gain: ganancia fija que acerca la voz al Target (la fija LEARN). El
     // rider solo corrige las variaciones alrededor de 0 dB.
     float gainOffsetDb   = 0.0f;
+
+    // Detección: qué nivel sigue el rider. RmsPeak usa el mayor de RMS y
+    // (pico - 12 dB): una frase con picos muy altos baja aunque su RMS no.
+    Detection detection  = Detection::RmsPeak;
 
     // Modo Read: el fader no se calcula, sigue la automatización (externalGainDb).
     bool  readMode       = false;
@@ -145,6 +150,7 @@ public:
         const double guardRel  = coef (120.0);
 
         const double offsetCoef = coef (50.0);
+        const double peakRel = coef (settings.speed == Speed::Fast ? 150.0 : 400.0);
 
         for (int i = 0; i < numSamples; ++i)
         {
@@ -167,6 +173,11 @@ public:
             // de picos: las explosivas (p, t, b) tienen mucha energía grave que
             // el detector de voz filtra a propósito.
             fastSquare += (1.0 - gateCoef) * (full - fastSquare);
+            {
+                double pk = 0.0;
+                for (int ch = 0; ch < numChannels; ++ch) pk = std::max (pk, (double) std::abs (channels[ch][i]));
+                instPeak = pk;
+            }
 
             // Puerta de voz rápida con histéresis y hold: abre al superar el
             // umbral, cierra solo si cae 6 dB por debajo durante más que el hold
@@ -224,10 +235,20 @@ public:
                 if (meanSquare < 0.0) meanSquare = gateSquare; // primera frase: arranque inmediato
                 meanSquare += (1.0 - detCoef) * (e - meanSquare);
 
-                // Aprendizaje (LEARN): energía media de la voz mientras canta.
-                if (learning) { learnSum += e; ++learnCount; }
+                // Envolvente de picos (solo con voz): ataque instantáneo, caída lenta.
+                peakEnv = instPeak > peakEnv ? instPeak : peakEnv * peakRel;
 
-                const double levelDb = 10.0 * std::log10 (meanSquare + 1e-20) + offsetDb;
+                const double rmsDb  = 10.0 * std::log10 (meanSquare + 1e-20);
+                const double peakDb = 20.0 * std::log10 (peakEnv + 1e-10) - crestRefDb;
+                const double effDb  = settings.detection == Detection::Rms  ? rmsDb
+                                    : settings.detection == Detection::Peak ? peakDb
+                                                                            : std::max (rmsDb, peakDb);
+
+                // Aprendizaje (LEARN): energía media de la voz mientras canta y
+                // cuánto suman los picos de media según la detección elegida.
+                if (learning) { learnSum += e; learnExtra += effDb - rmsDb; ++learnCount; }
+
+                const double levelDb = effDb + offsetDb;
                 const double wanted = std::clamp (static_cast<double> (settings.targetDb) - levelDb,
                                                   -static_cast<double> (settings.rangeDownDb),
                                                    static_cast<double> (settings.rangeUpDb));
@@ -274,13 +295,14 @@ public:
     float getGateDb() const noexcept  { return static_cast<float> (10.0 * std::log10 (gateSquare + 1e-12)); }
     bool isVoiced() const noexcept    { return voiced; }
     // LEARN: mide el nivel medio de la voz (solo partes cantadas).
-    void startLearning() noexcept { learnSum = 0.0; learnCount = 0; learning = true; }
+    void startLearning() noexcept { learnSum = 0.0; learnExtra = 0.0; learnCount = 0; learning = true; }
     void stopLearning() noexcept  { learning = false; }
     bool isLearning() const noexcept { return learning; }
     // Nivel medio aprendido en dB (banda de voz, sin Gain), o NaN si no hubo voz.
     double getLearnedLevelDb() const noexcept
     {
-        return learnCount > 0 ? 10.0 * std::log10 (learnSum / (double) learnCount + 1e-20) : std::nan ("");
+        return learnCount > 0 ? 10.0 * std::log10 (learnSum / (double) learnCount + 1e-20) + learnExtra / (double) learnCount
+                              : std::nan ("");
     }
 
     float getGuardDb() const noexcept { return static_cast<float> (guardDb); }
@@ -325,7 +347,9 @@ private:
     int relBlocked = 0;
 
     bool learning = false;
-    double learnSum = 0.0;
+    double learnSum = 0.0, learnExtra = 0.0;
+    double peakEnv = 0.0, instPeak = 0.0;
+    static constexpr double crestRefDb = 12.0; // pico típico de voz sobre su RMS
     long long learnCount = 0;
 
     std::vector<float> delay[maxChannels];

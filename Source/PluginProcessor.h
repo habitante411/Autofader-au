@@ -16,6 +16,7 @@ namespace ParamIDs
     inline constexpr auto mode      = "mode";      // Studio (lookahead) / Live (latencia 0)
     inline constexpr auto peakGuard = "peakGuard"; // Off / Suave / Fuerte
     inline constexpr auto gain      = "gain";      // ganancia fija (la ajusta LEARN)
+    inline constexpr auto detection = "detection"; // RMS / RMS+Picos / Picos
 }
 
 enum class AutoMode { Off = 0, Read = 1, Write = 2 };
@@ -92,6 +93,7 @@ private:
     std::atomic<float>* mode      = nullptr;
     std::atomic<float>* peakGuard = nullptr;
     std::atomic<float>* gain      = nullptr;
+    std::atomic<float>* detection = nullptr;
     std::atomic<bool>   learnWanted { false };
     bool                learnActive = false;          // hilo de audio
     std::atomic<float>  learnedDb { 0.0f };

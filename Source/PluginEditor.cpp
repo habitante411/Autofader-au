@@ -184,6 +184,7 @@ AutoFaderEditor::AutoFaderEditor (AutoFaderProcessor& p)
     attachSegmented (automation, ParamIDs::autoMode, autoAttachment);
     attachSegmented (mode, ParamIDs::mode, modeAttachment);
     attachSegmented (peaks, ParamIDs::peakGuard, peaksAttachment);
+    attachSegmented (detect, ParamIDs::detection, detectAttachment);
 
     // Presets de fábrica (los mismos que muestra Logic en su menú).
     presets.setTextWhenNothingSelected ("Presets");
@@ -292,18 +293,10 @@ void AutoFaderEditor::paint (juce::Graphics& g)
     g.drawText ("SPEED", row.removeFromLeft (56), juce::Justification::centredLeft);
     g.drawText ("PICOS", peaks.getBounds().withX (peaks.getX() - 56).withWidth (52), juce::Justification::centredLeft);
 
-    auto pill = row.removeFromRight (190).toFloat();
-    g.setOpacity (1.0f);
-    g.setColour (colours::card.withAlpha (futureAlpha + 0.3f));
-    g.fillRoundedRectangle (pill, 6.0f);
-    g.setColour (colours::border);
-    g.drawRoundedRectangle (pill.reduced (0.5f), 6.0f, 1.0f);
-    g.setColour (colours::dim);
-    g.setFont (mono (12.0f, true));
-    g.drawText ("Sin sidechain", pill, juce::Justification::centred);
-    g.setColour (colours::muted.withMultipliedAlpha (0.7f));
-    g.setFont (sans (11.0f));
-    g.drawText ("Sidechain", row.removeFromRight (70), juce::Justification::centredRight);
+    g.setColour (colours::muted);
+    g.setFont (sans (11.0f, true));
+    g.drawText (juce::CharPointer_UTF8 ("DETECCIÓN"), detect.getBounds().withX (detect.getX() - 80).withWidth (76),
+                juce::Justification::centredRight);
 }
 
 void AutoFaderEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
@@ -538,4 +531,5 @@ void AutoFaderEditor::resized()
     learn.setBounds (gain.getLocalBounds().reduced (16, 9).removeFromBottom (20));
     speed.setBounds (speedRow.withTrimmedLeft (56).withWidth (120));
     peaks.setBounds (speedRow.withTrimmedLeft (56 + 120 + 28 + 56).withWidth (180));
+    detect.setBounds (speedRow.withTrimmedLeft (speedRow.getWidth() - 180));
 }

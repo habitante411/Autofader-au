@@ -11,6 +11,7 @@ No comprime: mueve un único "fader" lento, como un ingeniero de mezcla, para ma
 - Studio (anticipación de 30 ms, Logic compensa la latencia) y Live (latencia 0).
 - Control de picos (Off / Suave / Fuerte): baja rápido la ganancia en ataques y explosivas que superan el Target en más de 9 dB (Suave, hasta −6 dB) o 6 dB (Fuerte, hasta −12 dB).
 - **Gain + LEARN**: ganancia fija que acerca la voz al Target, para que el rider (y la curva Rider Gain) trabaje alrededor de 0 dB. Pulsa LEARN, reproduce un trozo con voz (en Off o Write) y vuelve a pulsar: Gain = Target − nivel medio de la voz.
+- **Detección** RMS / Mix / Picos: en Mix el rider sigue el mayor de RMS y (pico − 12 dB), así una frase con picos muy altos baja aunque su RMS no.
 - Pendiente: sidechain y Music Sensitivity.
 
 ## Escribir la automatización en Logic (Write/Read)

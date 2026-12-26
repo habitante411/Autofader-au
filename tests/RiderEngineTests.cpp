@@ -61,7 +61,7 @@ static void run (RiderEngine& e, std::vector<float>& x, int block = 256)
 int main()
 {
     RiderSettings s; // target -18, rango ±6, Slow
-    s.studio = false; s.peakGuard = PeakGuard::Off; // las pruebas de nivel miden solo el fader
+    s.studio = false; s.peakGuard = PeakGuard::Off; s.detection = Detection::Rms; // las pruebas de nivel miden solo el fader
 
     {   // Una voz 4 dB por debajo del objetivo sube hasta el objetivo.
         RiderEngine e; e.prepare (48000); e.setSettings (s);
@@ -202,6 +202,19 @@ int main()
         t.gainOffsetDb = float (t.targetDb - learned); l.setSettings (t);
         auto z = voice (-29.0, 4.0); run (l, z);
         check (std::abs (l.getGainDb()) < 0.5f, "con Gain aprendido el rider queda ~0 dB", l.getGainDb());
+    }
+
+    {   // Detección RMS+Picos: una frase con picos muy altos (RMS igual) baja más.
+        auto run2 = [&] (Detection d, bool spiky)
+        {
+            RiderSettings t = s; t.detection = d; RiderEngine e; e.prepare (48000); e.setSettings (t);
+            auto x = voice (-20.0, 4.0);
+            if (spiky) for (size_t i = 0; i < x.size(); i += 4800) x[i] = 0.7f; // picos de -3 dBFS cada 100 ms
+            run (e, x); return e.getGainDb();
+        };
+        const float rms = run2 (Detection::Rms, true), mix = run2 (Detection::RmsPeak, true), clean = run2 (Detection::RmsPeak, false);
+        check (mix < rms - 3.0f, "RMS+Picos baja la frase con picos (vs solo RMS)", rms - mix);
+        check (std::abs (clean - run2 (Detection::Rms, false)) < 0.6f, "  ...y sin picos se comporta como RMS", clean);
     }
 
     std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);

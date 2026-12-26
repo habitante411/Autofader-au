@@ -18,6 +18,7 @@ AutoFaderProcessor::AutoFaderProcessor()
     mode      = state.getRawParameterValue (ParamIDs::mode);
     peakGuard = state.getRawParameterValue (ParamIDs::peakGuard);
     gain      = state.getRawParameterValue (ParamIDs::gain);
+    detection = state.getRawParameterValue (ParamIDs::detection);
 
     startTimerHz (50);
 }
@@ -57,6 +58,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoFaderProcessor::createLa
                                                         StringArray { "Off", "Suave", "Fuerte" }, 1));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::gain, 1 }, "Gain",
                                                        NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f, dB));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::detection, 1 }, "Detection",
+                                                        StringArray { "RMS", "RMS+Picos", "Picos" }, 1));
     return layout;
 }
 
@@ -156,6 +159,7 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     s.studio        = isStudio() && reportedLatency.load() > 0;
     s.peakGuard     = static_cast<autofader::PeakGuard> (juce::roundToInt (peakGuard->load()));
     s.gainOffsetDb  = gain->load();
+    s.detection     = static_cast<autofader::Detection> (juce::roundToInt (detection->load()));
 
     // LEARN (arranque y parada pedidos desde la interfaz)
     const bool wantLearn = learnWanted.load();

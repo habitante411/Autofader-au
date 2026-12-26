@@ -94,7 +94,8 @@ private:
     ui::Segmented automation { { "Off", "Read", "Write" }, ui::colours::amber };
     ui::Segmented speed      { { "Fast", "Slow" }, ui::colours::amber };
     ui::Segmented peaks      { { "Off", "Suave", "Fuerte" }, ui::colours::amber };
-    std::unique_ptr<juce::ParameterAttachment> speedAttachment, autoAttachment, modeAttachment, peaksAttachment;
+    ui::Segmented detect     { { "RMS", "Mix", "Picos" }, ui::colours::amber };
+    std::unique_ptr<juce::ParameterAttachment> speedAttachment, autoAttachment, modeAttachment, peaksAttachment, detectAttachment;
     void attachSegmented (ui::Segmented&, const char* paramId, std::unique_ptr<juce::ParameterAttachment>&);
     juce::ComboBox presets;
 
