@@ -372,12 +372,12 @@ void AutoFaderEditor::paint (juce::Graphics& g)
     g.drawText ("AutoFader", h.removeFromLeft (100), juce::Justification::centredLeft);
     g.setColour (colours::dim);
     g.setFont (mono (11.0f));
-    g.drawText ("v0.7.1", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
+    g.drawText ("v0.8", h.removeFromLeft (50).withTrimmedTop (4), juce::Justification::centredLeft);
 
     const auto latency = mode.getBounds().withX (mode.getRight() + 14).withWidth (120);
     g.setColour (colours::dim);
     g.setFont (mono (11.0f));
-    g.drawText (processor.isStudio() ? "Lookahead 30 ms" : "Latencia 0 ms", latency, juce::Justification::centredLeft);
+    g.drawText (processor.isStudio() ? "Lookahead 250 ms" : "Latencia 0 ms", latency, juce::Justification::centredLeft);
 
     // Gráfica y panel Rider
     paintGraph (g, graphArea.toFloat());

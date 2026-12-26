@@ -107,6 +107,7 @@ public:
             lp[ch].setLowPass (fs, 8000.0);
             scHp[ch].setHighPass (fs, 150.0); scLp[ch].setLowPass (fs, 8000.0);
             delay[ch].assign ((size_t) (lookaheadMs * 0.001 * fs) + 2, 0.0f);
+            rideHist.assign ((size_t) ((lookaheadMs - riderLookMs) * 0.001 * fs) + 2, 0.0f);
         }
         reset();
     }
@@ -117,8 +118,9 @@ public:
         {
             hp1[ch].reset(); hp2[ch].reset(); lp[ch].reset();
             std::fill (delay[ch].begin(), delay[ch].end(), 0.0f);
+            std::fill (rideHist.begin(), rideHist.end(), 0.0f);
         }
-        delayPos = 0;
+        delayPos = 0; histPos = 0;
         fastSquare = 0.0;
         guardDb = 0.0;
         offsetDb = (settings.autoGain && autoLevelDb > -900.0) ? autoOffsetFor (settings.targetDb) : settings.gainOffsetDb;
@@ -180,8 +182,14 @@ public:
         const int look = settings.studio ? getLookaheadSamples() : 0;
         const int dlen = (int) delay[0].size();
         const bool guardOn = settings.peakGuard != PeakGuard::Off;
-        const double ceilingDb = settings.targetDb + (settings.peakGuard == PeakGuard::Strong ? 6.0 : 9.0);
-        const double maxCutDb  = settings.peakGuard == PeakGuard::Strong ? 12.0 : 6.0;
+        // Techo de picos sobre el Target: la voz tiene de forma natural picos de
+        // 5 ms unos 8-10 dB por encima de su RMS; solo se recortan los que van más allá.
+        const double ceilingDb = settings.targetDb + (settings.peakGuard == PeakGuard::Strong ? 10.0 : 13.0);
+        const double maxCutDb  = settings.peakGuard == PeakGuard::Strong ? 8.0 : 5.0;
+        // El rider mira riderLookMs por delante del audio; el resto del lookahead
+        // sirve para que la ganancia de AUTO esté lista antes de la primera sílaba.
+        const int rideLag = look > 0 ? std::max (0, look - static_cast<int> (riderLookMs * 0.001 * fs)) : 0;
+        const int hlen = (int) rideHist.size();
         const double guardAtt  = coef (settings.studio ? 8.0 : 2.0);
         const double guardRel  = coef (120.0);
 
@@ -303,12 +311,8 @@ public:
                 // proyecto, para que la reproducción y el bounce suenen igual que
                 // al escribir. Si no hay ninguna guardada (proyecto antiguo), la
                 // mide en los primeros segundos de voz y luego la deja fija.
-                if (settings.autoGain && voicedSeconds < autoTauSec && voiced && gateSquare > closeLvl)
-                {
-                    if (meanSquare < 0.0) meanSquare = gateSquare;
-                    meanSquare += (1.0 - detCoef) * (e - meanSquare);
-                    updateAutoLevel (10.0 * std::log10 (meanSquare + 1e-20));
-                }
+                if (settings.autoGain && voiced && gateSquare > closeLvl)
+                    updateAutoLevel (e, 0.0);
             }
             else if (voiced && gateSquare > closeLvl
                      && (meanSquare < 0.0 || gateSquare > meanSquare * relRatio || ++relBlocked > relOverride))
@@ -329,8 +333,9 @@ public:
                 // Nivel medio a largo plazo (Auto Gain): media de la voz en dB,
                 // rápida al principio (converge en la primera frase) y de ~6 s
                 // después. Solo cuenta voz; en silencios se queda quieto.
-                updateAutoLevel (settings.detection == Detection::Peak ? peakDb : rmsDb);
-                double effDb = settings.detection == Detection::Peak ? peakDb : rmsDb;
+                updateAutoLevel (settings.detection == Detection::Peak
+                                     ? std::max (e, std::pow (10.0, peakDb / 10.0)) : e, 0.0);
+                double effDb = settings.detection == Detection::Peak ? std::max (rmsDb, peakDb) : rmsDb;
                 if (settings.detection == Detection::RmsPeak && peakDb > rmsDb)
                 {
                     // Freno de picos: solo recorta la subida, nunca empuja a bajar
@@ -352,7 +357,10 @@ public:
                 // justo antes de un silencio ni arranca la frase siguiente alto.
                 const bool tail = autoLevelDb > -900.0
                                && 10.0 * std::log10 (gateSquare + 1e-20) < autoLevelDb - tailDb;
-                if (! (wanted > gainDb && tail))
+                // Con AUTO, el rider espera a la primera medida (~150 ms de voz,
+                // dentro del lookahead): si no, subiría al tope y tendría que volver.
+                const bool waitAuto = settings.autoGain && autoLevelDb < -900.0;
+                if (! (wanted > gainDb && tail) && ! waitAuto)
                 {
                     const double c = wanted > gainDb ? faderUp : faderDn;
                     gainDb += (1.0 - c) * (wanted - gainDb);
@@ -381,7 +389,10 @@ public:
                 guardDb *= 0.999;
             }
 
-            const float g = static_cast<float> (std::pow (10.0, (offsetDb + gainDb + guardDb) / 20.0));
+            rideHist[(size_t) histPos] = static_cast<float> (gainDb + guardDb);
+            const double ride = rideLag > 0 ? rideHist[(size_t) ((histPos - rideLag + hlen) % hlen)] : gainDb + guardDb;
+            if (++histPos >= hlen) histPos = 0;
+            const float g = static_cast<float> (std::pow (10.0, (offsetDb + ride) / 20.0));
             for (int ch = 0; ch < numChannels; ++ch)
             {
                 float out = channels[ch][i];
@@ -431,9 +442,13 @@ public:
     {
         if (std::isnan (db) || db < -150.0 || db > 20.0) return;
         autoLevelDb = db;
-        voicedSeconds = autoTauSec; // ya está asentado: sigue despacio
+        voicedSeconds = autoMeasureSec; // medida terminada: queda fija
         if (settings.autoGain) offsetDb = autoOffsetFor (settings.targetDb);
     }
+
+    // Vuelve a medir la voz (al encender AUTO).
+    void restartAutoMeasure() noexcept { autoLevelDb = -1000.0; voicedSeconds = 0.0; autoSum = autoExtra = 0.0; autoN = 0; }
+    bool isAutoMeasuring() const noexcept { return voicedSeconds < autoMeasureSec; }
 
     float getMusicOffsetDb() const noexcept { return static_cast<float> (musicOffsetDb); }
     bool hasMusic() const noexcept { return musicActive; }
@@ -454,12 +469,17 @@ private:
                                 : TimeConstants { 200.0, 600.0, 400.0 };
     }
 
-    void updateAutoLevel (double lvl) noexcept
+    // AUTO mide la voz una sola vez: la energía media de los primeros
+    // autoMeasureSec segundos con voz. Después la ganancia queda FIJA para
+    // toda la toma (como un ajuste de ganancia de entrada); lo único que se
+    // mueve es el rider. Se guarda con el proyecto.
+    void updateAutoLevel (double energy, double extraDb) noexcept
     {
+        if (voicedSeconds >= autoMeasureSec) return;
         voicedSeconds += 1.0 / fs;
-        const double tau = std::clamp (voicedSeconds, 0.25, autoTauSec);
-        if (autoLevelDb < -900.0) autoLevelDb = lvl;
-        autoLevelDb += (lvl - autoLevelDb) / (tau * fs);
+        autoSum += energy; autoExtra += extraDb; ++autoN;
+        if (autoN >= (long long) (autoMinSec * fs))
+            autoLevelDb = 10.0 * std::log10 (autoSum / (double) autoN + 1e-20) + autoExtra / (double) autoN;
     }
     double autoOffsetFor (float targetDb) const noexcept { return std::clamp (static_cast<double> (targetDb) - autoLevelDb, -24.0, 24.0); }
     double coef (double ms) const { return std::exp (-1.0 / (0.001 * ms * fs)); }
@@ -474,7 +494,8 @@ private:
     static constexpr int    numSegments = 4;      // ventana de ~4 s
     static constexpr double digitalSilence = 1.0e-10; // -100 dB
     static constexpr double readSmoothMs = 20.0;
-    static constexpr double lookaheadMs = 30.0;
+    static constexpr double lookaheadMs = 250.0; // Studio: latencia total (Logic la compensa)
+    static constexpr double riderLookMs = 30.0;  // anticipación del rider y del control de picos
 
     RiderSettings settings;
     double fs = 44100.0;
@@ -501,13 +522,16 @@ private:
     long long learnCount = 0;
     // Auto Gain: no se borra con reset() (Logic lo llama al parar y arrancar),
     // para que al volver a reproducir no tenga que aprender de nuevo.
-    double autoLevelDb = -1000.0, voicedSeconds = 0.0;
-    static constexpr double autoTauSec = 6.0;
+    double autoLevelDb = -1000.0, voicedSeconds = 0.0, autoSum = 0.0, autoExtra = 0.0;
+    long long autoN = 0;
+    static constexpr double autoMeasureSec = 2.0; // segundos de voz que mide AUTO
+    static constexpr double autoMinSec = 0.15;    // voz mínima antes de aplicar la primera estimación
     static constexpr double tailDb = 10.0;
     static constexpr double silenceReturnMs = 600.0;
 
     std::vector<float> delay[maxChannels];
-    int delayPos = 0;
+    std::vector<float> rideHist;
+    int delayPos = 0, histPos = 0;
     double fastSquare = 0.0, guardDb = 0.0, offsetDb = 0.0;
 
     std::array<double, numSegments> segMin {};

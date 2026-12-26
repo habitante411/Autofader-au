@@ -114,6 +114,7 @@ private:
     std::atomic<float>  autoLevelNow { std::numeric_limits<float>::quiet_NaN() };
     std::atomic<float>  autoLevelPending { std::numeric_limits<float>::quiet_NaN() };
     bool                lastAutoGain = true; // hilo de mensajes
+    std::atomic<bool>   autoRestart { false };
     std::atomic<float>* detection = nullptr;
     std::atomic<float>* music     = nullptr;
     std::atomic<float>  musicOffset { 0.0f };

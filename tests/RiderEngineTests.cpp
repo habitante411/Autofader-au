@@ -322,6 +322,25 @@ int main()
         check (std::abs (e.getAppliedOffsetDb() - 15.0f) < 1.5f, "Read sin nivel guardado: mide (~ +15 dB)", e.getAppliedOffsetDb());
     }
 
+    {   // AUTO mide una vez y queda fijo: si la voz baja 4 dB más tarde, la ganancia fija no cambia (lo corrige el rider).
+        RiderSettings a = s; a.autoGain = true; a.targetDb = -24.0f; a.speed = Speed::Fast;
+        RiderEngine e; e.prepare (48000); e.setSettings (a);
+        auto x = voice (-39.0, 4.0, -80.0); run (e, x);
+        const float fixed = e.getAppliedOffsetDb();
+        auto y = voice (-43.0, 4.0, -80.0); run (e, y);
+        check (std::abs (e.getAppliedOffsetDb() - fixed) < 0.05f && e.getGainDb() > 3.0f, "AUTO fijo tras medir; el rider sube la parte baja", e.getAppliedOffsetDb() - fixed);
+    }
+    {   // Instancia nueva en Studio (bounce desde el segundo 0): la primera frase sale al nivel del resto.
+        RiderSettings a = s; a.autoGain = true; a.targetDb = -24.0f; a.studio = true; a.speed = Speed::Fast;
+        RiderEngine e; e.prepare (48000); e.setSettings (a);
+        auto x = sine (-90.0, 0.3); append (x, voice (-39.0, 6.0, -80.0));
+        run (e, x);
+        const size_t L = (size_t) e.getLookaheadSamples();
+        auto lvl = [&] (double t0, double t1) { std::vector<float> w (x.begin() + long (L + t0 * 48000), x.begin() + long (L + t1 * 48000)); return rmsDb (w, 0); };
+        const double first = lvl (0.3, 0.8), later = lvl (4.0, 6.0);
+        check (std::abs (first - later) < 1.5, "Studio, instancia nueva: 1a frase vs resto (dB)", first - later);
+    }
+
     std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);
     return failures == 0 ? 0 : 1;
 }

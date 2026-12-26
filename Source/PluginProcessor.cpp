@@ -203,7 +203,7 @@ void AutoFaderProcessor::prepareToPlay (double sampleRate, int)
 
 void AutoFaderProcessor::updateLatency()
 {
-    // Studio: el audio sale 30 ms tarde y Logic lo compensa. Live: latencia 0.
+    // Studio: el audio sale 250 ms tarde y Logic lo compensa. Live: latencia 0.
     const int latency = isStudio() ? engine.getLookaheadSamples() : 0;
     if (latency != reportedLatency.load())
     {
@@ -251,6 +251,7 @@ void AutoFaderProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     s.readMode       = getAutoMode() == AutoMode::Read;
     s.externalGainDb = riderGain->load();
     engine.setSettings (s);
+    if (autoRestart.exchange (false)) engine.restartAutoMeasure();
     if (const float pend = autoLevelPending.exchange (std::numeric_limits<float>::quiet_NaN()); ! std::isnan (pend))
         engine.setAutoLevelDb (pend);
 
@@ -287,6 +288,7 @@ void AutoFaderProcessor::timerCallback()
     if (const bool a = isAutoGain(); a != lastAutoGain)
     {
         lastAutoGain = a;
+        if (a) autoRestart.store (true); // al encender AUTO, vuelve a medir la voz
         if (! a)
             if (auto* p = state.getParameter (ParamIDs::gain))
             {
