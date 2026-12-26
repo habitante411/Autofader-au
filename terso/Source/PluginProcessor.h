@@ -19,6 +19,7 @@ struct FactoryPreset
     float amount, sensitivity, detail, attack, release, maxCut, sibilance, lowHz, highHz;
     bool firm, sidechain;
     float nodeHz, nodeDb, nodeOct; // nodeDb 0 = sin nodo
+    float node2Hz = 0, node2Db = 0, node2Oct = 1;
 };
 
 class TersoProcessor : public juce::AudioProcessor, private juce::Timer
@@ -43,6 +44,7 @@ public:
     double getTailLengthSeconds() const override { return 0.05; }
 
     static const std::vector<FactoryPreset>& factoryPresets();
+    static constexpr int micPresetsStart = 17; // desde aquí, los presets por micrófono
     int getNumPrograms() override { return (int) factoryPresets().size(); }
     int getCurrentProgram() override { return currentProgram; }
     void setCurrentProgram (int) override;

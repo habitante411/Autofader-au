@@ -556,8 +556,12 @@ void TersoEditor::timerCallback()
 void TersoEditor::rebuildPresets()
 {
     presets.clear (juce::dontSendNotification);
-    presets.addSectionHeading (u ("De fábrica"));
-    for (int i = 0; i < processor.getNumPrograms(); ++i) presets.addItem (processor.getProgramName (i), i + 1);
+    const int mics = TersoProcessor::micPresetsStart;
+    presets.addSectionHeading (u ("Por micrófono"));
+    for (int i = mics; i < processor.getNumPrograms(); ++i) presets.addItem (processor.getProgramName (i), i + 1);
+    presets.addSeparator();
+    presets.addSectionHeading (u ("Por fuente"));
+    for (int i = 0; i < mics; ++i) presets.addItem (processor.getProgramName (i), i + 1);
     userFiles = TersoProcessor::getUserPresets();
     if (! userFiles.isEmpty())
     {

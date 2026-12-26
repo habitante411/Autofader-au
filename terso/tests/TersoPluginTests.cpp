@@ -77,6 +77,24 @@ int main (int argc, char** argv)
     for (int i = 0; i < d->getNumPrograms(); ++i) { d->setCurrentProgram (i); }
     check (d->getProgramName (0).isNotEmpty(), "presets de fábrica", d->getNumPrograms());
 
+    check (d->getProgramName (TersoProcessor::micPresetsStart).startsWith ("TLM 102"), "los presets de micro empiezan donde dice el menú");
+    d->setCurrentProgram (TersoProcessor::micPresetsStart + 1);
+    check (d->currentSettings().nodes[1].on && d->currentSettings().live, "un preset pone sus dos nodos y no cambia el modo", d->currentSettings().nodes[1].freq);
+    // Con "presets" como tercer argumento: cuánto recorta cada uno con el audio dado.
+    if (argc > 3)
+        for (int i = 0; i < d->getNumPrograms(); ++i)
+        {
+            auto q = make(); q->setCurrentProgram (i); q->prepareToPlay (48000, 512); juce::MidiBuffer midi; std::vector<float> mx;
+            for (int pos = 0; pos + 512 < in.getNumSamples(); pos += 512)
+            {
+                juce::AudioBuffer<float> buf (juce::jmax (2, q->getTotalNumInputChannels()), 512); buf.clear();
+                for (int ch = 0; ch < 2; ++ch) buf.copyFrom (ch, 0, in, 0, pos, 512);
+                q->processBlock (buf, midi); if (in.getRMSLevel (0, pos, 512) > 0.01f) mx.push_back (q->getEngine().uiMaxCut);
+            }
+            std::sort (mx.begin(), mx.end()); if (mx.empty()) continue;
+            std::printf ("  %-36s mediana %.1f  p95 %.1f  perdida %.2f dB\n", q->getProgramName (i).toRawUTF8(), mx[mx.size() / 2], mx[mx.size() * 95 / 100], (double) q->getEngine().lossDb);
+        }
+
     // Interfaz: se abre, recibe datos y se dibuja.
     auto g = make(); render (*g, in, 512, false);
     if (argc > 2 && juce::String (argv[2]).contains ("nodos"))

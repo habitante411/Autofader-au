@@ -105,6 +105,16 @@ const std::vector<FactoryPreset>& TersoProcessor::factoryPresets()
         { "Platos y hi-hat",                 40, 62, 80, 30, 180, 10,  0, 1000, 20000, false, false, 0, 0, 1 },
         { "Mezcla completa (muy suave)",     16, 55, 35, 30, 300,  4,  0, 150, 18000, false, false, 0, 0, 1 },
         { "Hueco para la voz (cadena lateral)", 45, 85, 10, 15, 180, 6, 0, 250, 8000, false, true, 0, 0, 1 },
+        // Por micrófono. TLM 102: ajustados con tomas reales. SM58 y SM57: a partir de lo que
+        // publica Shure (realce de presencia y efecto de proximidad); son puntos de partida.
+        { "TLM 102 · Voz",                   32, 60, 55, 12, 160,  6, 30, 250, 16000, false, false, 11000, -6, 1.2f },
+        { "TLM 102 · Voz íntima, muy cerca", 30, 62, 50, 18, 200,  6, 40, 120, 16000, false, false, 230, 4, 1.4f, 11000, -6, 1.2f },
+        { "TLM 102 · Guitarra acústica",     32, 60, 60, 25, 220,  7,  0, 100, 14000, false, false, 200, 3, 1.2f, 11000, -6, 1.2f },
+        { "SM58 · Voz",                      27, 60, 48, 12, 150,  6, 20, 150, 13000, false, false, 4000, 3, 1.8f, 250, 2, 1.2f },
+        { "SM57 · Voz",                      26, 60, 50, 12, 150,  6, 25, 130, 13000, false, false, 4800, 4, 1.2f, 220, 3, 1.4f },
+        { "SM57 · Ampli de guitarra",        38, 62, 55, 18, 150,  8,  0, 250, 9000,  false, false, 4200, 4, 1.4f },
+        { "SM57 · Caja (anillo)",            40, 62, 65, 30, 110, 10,  0, 250, 6000,  false, false, 700, 4, 2.0f },
+        { "Voz hablada / pódcast",           28, 60, 45, 15, 180,  6, 35, 120, 15000, false, false, 300, 2, 1.4f },
     };
     return p;
 }
@@ -141,6 +151,11 @@ void TersoProcessor::setCurrentProgram (int i)
     {
         setParam (ParamIDs::node (0, "Hz"), f.nodeHz); setParam (ParamIDs::node (0, "Db"), f.nodeDb);
         setParam (ParamIDs::node (0, "Oct"), f.nodeOct); setParam (ParamIDs::node (0, "On"), 1);
+    }
+    if (f.node2Db != 0)
+    {
+        setParam (ParamIDs::node (1, "Hz"), f.node2Hz); setParam (ParamIDs::node (1, "Db"), f.node2Db);
+        setParam (ParamIDs::node (1, "Oct"), f.node2Oct); setParam (ParamIDs::node (1, "On"), 1);
     }
     ++presetVersion;
 }
