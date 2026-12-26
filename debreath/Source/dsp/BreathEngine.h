@@ -11,8 +11,9 @@
 //  2. Una trama es candidata a respiración si es ruidosa, sin tono, claramente
 //     más baja que la voz cantada, por encima del ruido de fondo, no es sibilante
 //     y no está justo detrás del final de una nota (consonantes finales).
-//  3. Solo se confirma una respiración tras 40 ms de tramas candidatas (se
-//     toleran huecos de una o dos tramas dentro de la misma respiración).
+//  3. Una racha de 150 ms o más es respiración; una de 40 a 150 ms solo si acaba
+//     en silencio. Si desemboca directamente en una nota es la consonante que
+//     abre la sílaba y no se toca. La respiración termina al caer al silencio.
 //  4. Protección de ataques: nunca se atenúan los 80 ms anteriores al comienzo
 //     de una nota, donde suelen ir las consonantes que abren la sílaba.
 //  5. La atenuación entra y sale con fundidos de coseno que caben DENTRO de la
@@ -83,6 +84,7 @@ public:
         confirmHops = (int) std::ceil (confirmMs * 0.001 * fs / hop);
         guardHops   = (int) std::ceil (onsetGuardMs * 0.001 * fs / hop);
         fadeHops    = (int) std::ceil (maxFadeMs * 0.001 * fs / hop);
+        longRunHops = (int) std::ceil (0.150 * fs / hop);
         displayStride = std::max (1, (int) std::round (0.010 * fs));
         minRegionHops = std::min (fadeHops, (int) std::ceil (0.030 * fs / hop)); // 30 ms
 
@@ -426,10 +428,15 @@ private:
             f.candidate = ! f.voiced
                        && f.periodicity < 0.7f
                        && f.levelDb < voiceLevelDb - dropDb + 6.0f
-                       && f.sibilanceDb < maxSibDb + 3.0f;
+                       && f.levelDb > floorDb + floorMargin // al caer al silencio, la respiración acaba
+                       && f.sibilanceDb < maxSibDb;         // una "s" nunca continúa la respiración
 
-        // Regiones: se confirman tras 'confirmHops' tramas candidatas y toleran
-        // huecos de hasta 2 tramas; una nota cantada corta la región en seco.
+        // Regiones. Una racha de tramas candidatas es respiración si:
+        //  a) dura al menos 150 ms (ninguna consonante dura tanto), o
+        //  b) dura al menos 40 ms y termina en silencio o en algo que no es voz.
+        // Si una racha corta desemboca directamente en una nota cantada, es la
+        // consonante que abre la sílaba ("s", "f"...) y se descarta entera.
+        // Dentro de una respiración confirmada se toleran huecos de hasta 2 tramas.
         constexpr int maxGap = 2;
         if (f.candidate)
         {
@@ -439,7 +446,7 @@ private:
             {
                 for (long long k = h - gapHops; k <= h; ++k) setBreath (k, true); // rellena el hueco
             }
-            else if (runHops >= confirmHops)
+            else if (runHops >= longRunHops)
             {
                 runConfirmed = true;
                 for (long long k = runStart; k <= h; ++k) setBreath (k, true);
@@ -451,6 +458,9 @@ private:
             ++gapHops;
             if (f.voiced || gapHops > maxGap)
             {
+                const bool endsInVoice = f.voiced;
+                if (! runConfirmed && ! endsInVoice && runHops >= confirmHops)
+                    for (long long k = runStart; k <= h - gapHops; ++k) setBreath (k, true);
                 runHops = 0;
                 gapHops = 0;
                 runConfirmed = false;
@@ -471,7 +481,7 @@ private:
     double fs = 44100.0;
     int channels = 2;
     int frameSize = 1024, hop = 256;
-    int confirmHops = 8, guardHops = 8, fadeHops = 8, minRegionHops = 6, delaySamples = 0;
+    int confirmHops = 8, longRunHops = 28, guardHops = 8, fadeHops = 8, minRegionHops = 6, delaySamples = 0;
 
     std::vector<float> window, windowAc, analysisRing, delayRing;
     std::vector<std::complex<float>> spectrum;
