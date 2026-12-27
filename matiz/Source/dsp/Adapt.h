@@ -5,7 +5,8 @@
 // Adaptar: escucha la pista unos segundos y propone una EQ para ese sonido.
 // Lo que sobra casi siempre se baja con una banda fija; lo que solo salta a ratos
 // (una nota que retumba, una ese) con una dinámica. Solo recorta lo que se sale de la
-// tendencia de la propia pista; con Voz o Mezcla, además, la acerca un poco a un balance de referencia.
+// tendencia de la propia pista; si se dice qué instrumento es, además la acerca un poco a un balance de referencia,
+// respeta su cuerpo y mira con más atención donde suele molestar.
 // Se ejecuta fuera del hilo de audio.
 namespace matiz
 {
@@ -20,7 +21,6 @@ class Adapter
 {
 public:
     enum class State { idle, listening, nothing, ready };
-    enum class Target { own, voice, mix };
     static constexpr double seconds = 8;
 
     void prepare (double sampleRate)
@@ -39,7 +39,7 @@ public:
     int heard() const noexcept { return (int) std::count_if (loud.begin(), loud.end(), [t = loudest()] (float l) { return l >= t - 28; }); }
 
     std::vector<Advice> advice;
-    float intensity = 1; Target target = Target::own;
+    float intensity = 1; const Instrument* kind = nullptr; // nullptr: su propio tono
     std::vector<Band> existing; // lo que ya hay puesto: se cuenta con ello y no se propone dos veces
 
     void push (const float* x, int n) // entrada de la pista en mono, sin ecualizar: lo mismo que oyen los detectores
@@ -83,7 +83,7 @@ public:
         const double edge = gridHz (lo);
 
         // 1. Lo que hay por debajo de la pista
-        const float cut = (float) std::clamp (edge * 0.72, 25.0, 160.0);
+        const float cut = (float) std::clamp (edge * 0.72, 25.0, kind != nullptr ? (double) kind->cutTop : 160.0);
         { double p = 0; int m = 0; for (int k = 0; k < kGrid && gridHz (k) < cut * 0.75; ++k, ++m) p += std::pow (10, mean[(size_t) k] / 10); const double below = toDb (p);
           const bool has = std::any_of (existing.begin(), existing.end(), [] (const Band& b) { return b.on && b.shape == Shape::lowCut; });
           if (! has && edge > 45 && m > 0 && below > -50) { Advice a; a.why = Advice::Why::rumble; a.amount = (float) below; a.band.shape = Shape::lowCut; a.band.freq = cut; a.band.q = 0.71f; a.band.slope = 18; add (a); } }
@@ -93,15 +93,22 @@ public:
         // La caída natural de los graves no debe doblar la tendencia: haría parecer que sobra lo de al lado.
         for (int it = 0; it < 4; ++it) { for (int k = 0; k < kGrid; ++k) if (const double hz = gridHz (k); hz < edge * 2.2) bend[(size_t) k] = conf[(size_t) k] * std::clamp (1 - (trend[(size_t) k] - mean[(size_t) k] - 1) / 3, 0.05, 1.0); trend = smooth (mean, bend, 1.5); }
         for (int k = 0; k < kGrid; ++k) over[(size_t) k] = (fine[(size_t) k] - trend[(size_t) k]) * std::min (1.0, conf[(size_t) k] * 1.5);
+        if (kind != nullptr) // lo que ese instrumento ya tiene de curva por naturaleza no es un exceso
+        {
+            Curve ref; for (int k = 0; k < kGrid; ++k) ref[(size_t) k] = reference (gridHz (k)); const Curve rt = smooth (ref, bend, 1.5), rf = smooth (ref, conf, 0.22);
+            for (int k = 0; k < kGrid; ++k) over[(size_t) k] -= std::max (0.0, rf[(size_t) k] - rt[(size_t) k]) * std::min (1.0, conf[(size_t) k] * 1.5);
+        }
         std::vector<Advice> found; auto left = over;
         const auto silence = [&] (double hz, double oct) { for (int k = 0; k < kGrid; ++k) if (std::abs (std::log2 (gridHz (k) / hz)) < oct) left[(size_t) k] = 0; };
         const int main = (int) (std::max_element (mean.begin(), mean.end()) - mean.begin()); if (gridHz (main) < 120) silence (gridHz (main), 0.5); // el golpe de un bombo, la nota de un bajo
         for (int k = 0; k < kGrid; ++k) if (gridHz (k) < edge * 1.45) left[(size_t) k] = 0; // la fundamental más grave es la pista, no un exceso
         for (const auto& b : existing) if (b.on && b.shape == Shape::bell && (b.gain < 0 || b.range < 0)) silence (b.freq, 0.8);
+        const auto care = [this] (int k) { const double hz = gridHz (k); return kind == nullptr ? 1.0 : kind->body.has (hz) ? 0.65 : kind->watch.has (hz) ? 1.25 : 1.0; };
         while (found.size() < 3)
         {
-            int at = 1; for (int k = 1; k < kGrid - 1; ++k) if (left[(size_t) k] > left[(size_t) at]) at = k;
-            const double pk = left[(size_t) at]; if (pk < 2.2) break;
+            int at = 1; for (int k = 1; k < kGrid - 1; ++k) if (left[(size_t) k] * care (k) > left[(size_t) at] * care (at)) at = k;
+            for (;;) { const int up = left[(size_t) at + 1] > left[(size_t) at - 1] ? at + 1 : at - 1; if (up < 1 || up > kGrid - 2 || left[(size_t) up] <= left[(size_t) at]) break; at = up; } // a la cima de ese bulto
+            const double pk = left[(size_t) at]; if (pk * care (at) < 2.2) break;
             if (over[(size_t) at - 1] > pk || over[(size_t) at + 1] > pk) { left[(size_t) at] = 0; continue; } // la falda de otro bulto, no uno propio
             int a = at, b = at; while (a > 0 && left[(size_t) a - 1] > 0 && over[(size_t) a - 1] > 0.5 * pk && over[(size_t) a - 1] < over[(size_t) a] + 0.8) --a; while (b < kGrid - 1 && left[(size_t) b + 1] > 0 && over[(size_t) b + 1] > 0.5 * pk && over[(size_t) b + 1] < over[(size_t) b] + 0.8) ++b;
             double w = 0, c = 0; for (int k = a; k <= b; ++k) { w += over[(size_t) k]; c += over[(size_t) k] * std::log2 (gridHz (k)); }
@@ -123,7 +130,7 @@ public:
 
         // 3. Balance general hacia una referencia, solo si se ha dicho qué es
         std::vector<Advice> tone;
-        if (target != Target::own)
+        if (kind != nullptr)
         {
             const Curve broad = smooth (mean, conf, 0.8);
             double w = 0, m = 0; for (int k = 0; k < kGrid; ++k) { const double hz = gridHz (k), g = conf[(size_t) k] * (hz > 150 && hz < 6000 ? 1 : 0.1); w += g; m += g * (reference (hz) - broad[(size_t) k]); }
@@ -139,7 +146,9 @@ public:
                 if (e < best) { best = e; lo2.band.freq = (float) fl; hi2.band.freq = (float) fh; lo2.amount = (float) gl; hi2.amount = (float) gh; }
             }
             lo2.band.shape = Shape::lowShelf; hi2.band.shape = Shape::highShelf;
-            for (auto* x : { &lo2, &hi2 }) { x->why = Advice::Why::tone; x->band.q = 0.71f; x->amount = x->band.gain = (float) std::clamp (0.4 * x->amount * intensity, -3.0, 3.0); if (std::abs (x->amount) >= 0.8f) tone.push_back (*x); }
+            // Voz y mezcla tienen una referencia medida; las de los instrumentos son aproximadas y pesan menos.
+            const bool measured = kind->balance[0] > 0; const double trust = measured ? 0.4 : 0.3, most = measured ? 3 : 2;
+            for (auto* x : { &lo2, &hi2 }) { x->why = Advice::Why::tone; x->band.q = 0.71f; x->amount = x->band.gain = (float) std::clamp (trust * x->amount * intensity, -most, most); if (std::abs (x->amount) >= 0.8f) tone.push_back (*x); }
         }
         while (advice.size() + found.size() + tone.size() > 5) found.pop_back(); // las menores
         for (auto& x : found) add (x); for (auto& x : tone) add (x);
@@ -150,14 +159,15 @@ public:
     // Balance de referencia en dB por banda de ancho proporcional.
     // Voz: aproximación propia a partir del espectro medio del habla (Byrne y otros, 1994), con el cuerpo
     // de un micro cercano por debajo de 400 Hz y el brillo de una voz ya mezclada por encima de 2 kHz.
-    // Mezcla: caída media de los discos comerciales (Pestana y otros, 2013), aproximada por tramos.
+    // Los demás instrumentos: Instruments.h. Mezcla: caída media de los discos comerciales (Pestana y otros, 2013), aproximada por tramos.
     double reference (double hz) const noexcept
     {
         static constexpr double vf[] = { 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000 };
         static constexpr double vd[] = { 50, 57, 60, 61, 61.5, 62, 62, 62.1, 62.1, 60.5, 56.8, 53.7, 53.0, 52.0, 48.7, 48.1, 46.8, 45.6, 44.5, 44.3, 43.7, 43.4, 41.3, 40.7 };
         static constexpr double mf[] = { 25, 40, 60, 100, 4000, 8000, 12000, 16000, 19000 }, md[] = { -16, -4, 0, 0, -10.6, -14, -18, -23, -30 };
         const auto at = [hz] (const double* f, const double* d, int m) { if (hz <= f[0]) return d[0]; for (int i = 1; i < m; ++i) if (hz <= f[i]) return d[i - 1] + (d[i] - d[i - 1]) * std::log (hz / f[i - 1]) / std::log (f[i] / f[i - 1]); return d[m - 1]; };
-        return target == Target::voice ? at (vf, vd, 24) + std::clamp (1.5 * std::log2 (hz / 2000), 0.0, 4.0) : at (mf, md, 9);
+        if (kind == nullptr || kind->balance[0] <= 0) return kind == nullptr ? 0 : balanceAt (*kind, hz);
+        return std::strcmp (kind->code, "mix") != 0 ? at (vf, vd, 24) + std::clamp (1.5 * std::log2 (hz / 2000), 0.0, 4.0) : at (mf, md, 9);
     }
 
 private:

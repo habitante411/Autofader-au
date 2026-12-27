@@ -7,7 +7,7 @@ namespace
     juce::String signedDb (float v, int dec = 1) { return (v > 0 ? "+" : "") + juce::String (v, dec) + " dB"; }
     const char* const shapeNames[] = { "Campana", "Estante de graves", "Estante de agudos", "Corte de graves", "Corte de agudos", "Muesca", "Paso banda", "Estante inclinado", "Inclinación", "Pasa todo (solo fase)" };
     const char* const placeNames[] = { "Estéreo", "Izquierda", "Derecha", "Medio", "Lados" };
-    const char* const placeTags[] = { "", "I", "D", "M", "S" };
+    const char* const placeTags[] = { "", "I|canal", "D|canal", "M", "S" };
 }
 
 namespace ui
@@ -59,7 +59,7 @@ void LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b, cons
 void LookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool)
 {
     g.setFont (font (13, true)); g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.4f));
-    g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (6, 0), juce::Justification::centred, 1, 0.85f);
+    g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (6, 0), juce::Justification::centred, 1, 0.7f);
 }
 
 //============================================================================== Mandos
@@ -103,7 +103,7 @@ void Segmented::paint (juce::Graphics& g)
     for (int i = 0; i < labels.size(); ++i)
     {
         const auto r = cell (i).reduced (2.5f); if (i == selected) { g.setColour (accent); g.fillRoundedRectangle (r, rad - 2.5f); }
-        g.setColour (i == selected ? colours::bg : colours::muted); g.drawFittedText (labels[i], r.toNearestInt(), juce::Justification::centred, 1, 0.85f);
+        g.setColour (i == selected ? colours::bg : colours::muted); g.drawFittedText (labels[i], r.toNearestInt(), juce::Justification::centred, 1, 0.7f);
     }
 }
 void Segmented::mouseDown (const juce::MouseEvent& e)
@@ -117,7 +117,7 @@ void Segmented::mouseDown (const juce::MouseEvent& e)
 ShapePicker::ShapePicker() { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
 void ShapePicker::attach (MatizProcessor& p, const juce::String& id) { att = std::make_unique<juce::ParameterAttachment> (*p.getState().getParameter (id), [this] (float v) { selected = juce::roundToInt (v); repaint(); }, nullptr); att->sendInitialUpdate(); }
 int ShapePicker::cellAt (juce::Point<int> q) const { return juce::jlimit (0, 4, q.x * 5 / juce::jmax (1, getWidth())) + 5 * juce::jlimit (0, 1, q.y * 2 / juce::jmax (1, getHeight())); }
-juce::String ShapePicker::getTooltip() { return u (shapeNames[cellAt (getMouseXYRelative())]); }
+juce::String ShapePicker::getTooltip() { return tr (shapeNames[cellAt (getMouseXYRelative())]); }
 void ShapePicker::mouseDown (const juce::MouseEvent& e) { const int i = cellAt (e.getPosition()); if (att != nullptr) att->setValueAsCompleteGesture ((float) i); if (onEdit != nullptr) onEdit (i); }
 void ShapePicker::paint (juce::Graphics& g)
 {
@@ -152,7 +152,7 @@ void ThresholdMeter::paint (juce::Graphics& g)
     if (p == nullptr) return;
     const float now = p->getEngine().uiLevel[(size_t) band].load(); shown += (now > shown ? 0.6f : 0.2f) * (now - shown);
     auto b = getLocalBounds().toFloat(); g.setFont (font (13, true)); g.setColour (colours::muted); const auto head = b.removeFromTop (18);
-    g.drawText ("Umbral", head, juce::Justification::centredLeft); g.setColour (colours::text); g.drawText (juce::String (value, 1) + " dB", head, juce::Justification::centredRight);
+    g.drawText (tr ("Umbral"), head, juce::Justification::centredLeft); g.setColour (colours::text); g.drawText (juce::String (value, 1) + " dB", head, juce::Justification::centredRight);
     b = b.removeFromTop (20).reduced (0, 3); g.setColour (colours::well); g.fillRoundedRectangle (b, 5);
     const auto xOf = [&] (float db) { return b.getX() + b.getWidth() * juce::jlimit (0.0f, 1.0f, (db + 80) / 100); };
     const float xl = xOf (shown), xt = xOf (value); g.setColour (accent.withAlpha (0.35f)); g.fillRoundedRectangle (b.withRight (juce::jmax (b.getX() + 1, xl)), 5);
@@ -295,16 +295,16 @@ void Graph::paint (juce::Graphics& g)
         if (x.isDynamic()) { const float t = juce::jlimit (0.0f, 1.0f, std::abs (dyn[(size_t) b] / x.range)); g.setColour (col.withAlpha (0.35f)); g.drawEllipse (juce::Rectangle<float> (2 * r + 9, 2 * r + 9).withCentre (c), 2.5f); juce::Path a; a.addCentredArc (c.x, c.y, r + 4.5f, r + 4.5f, 0, 0, juce::MathConstants<float>::twoPi * t, true); g.setColour (col); g.strokePath (a, juce::PathStrokeType (2.5f)); }
         g.setColour (col); g.fillEllipse (juce::Rectangle<float> (2 * r, 2 * r).withCentre (c)); if (selection.contains (b)) { g.setColour (colours::text); g.drawEllipse (juce::Rectangle<float> (2 * r, 2 * r).withCentre (c), 2); }
         g.setColour (colours::bg); g.setFont (font (12, true)); g.drawText (juce::String (b + 1), juce::Rectangle<float> (2 * r, 2 * r).withCentre (c), juce::Justification::centred);
-        if (x.place != Place::stereo) { g.setColour (col); g.drawText (placeTags[(int) x.place], juce::Rectangle<float> (16, 14).withCentre (c.translated (0, -r - 11)), juce::Justification::centred); }
+        if (x.place != Place::stereo) { g.setColour (col); g.drawText (x.place == Place::left || x.place == Place::right ? tr (placeTags[(int) x.place]) : juce::String (placeTags[(int) x.place]), juce::Rectangle<float> (16, 14).withCentre (c.translated (0, -r - 11)), juce::Justification::centred); }
     }
     if (hoverPeak >= 0) { const juce::Point<float> c (xFor (pointHz (hoverPeak)), ySpec (p.post.peak[(size_t) hoverPeak], hoverPeak)); g.setColour (colours::text); g.drawEllipse (juce::Rectangle<float> (14, 14).withCentre (c), 1.6f); }
 
     // Lectura
     juce::String t; const int hb = moving && ! selection.isEmpty() ? selection[0] : hover;
-    if (sketching) t = u ("Dibuja la curva que quieres, de izquierda a derecha");
-    else if (hb >= 0) { const auto x = p.readBand (hb); t = hzText (x.freq) + "  " + noteName (x.freq) + (hasGain (x.shape) ? "   " + signedDb (x.gain) : juce::String()) + "   Q " + juce::String (x.q, 2) + (x.isDynamic() ? u ("   se mueve ") + signedDb (dyn[(size_t) hb]) : juce::String()); }
-    else if (hoverPeak >= 0) t = "Pico en " + hzText (pointHz (hoverPeak)) + "  " + noteName (pointHz (hoverPeak)) + u ("   arrástralo para bajarlo");
-    else if (plot.contains (mouse)) t = hzText (hzFor (mouse.x)) + "  " + noteName (hzFor (mouse.x)) + (selection.isEmpty() ? u ("   doble clic: banda nueva · con Alt: dinámica") : juce::String());
+    if (sketching) t = tr ("Dibuja la curva que quieres, de izquierda a derecha");
+    else if (hb >= 0) { const auto x = p.readBand (hb); t = hzText (x.freq) + "  " + noteName (x.freq) + (hasGain (x.shape) ? "   " + signedDb (x.gain) : juce::String()) + "   Q " + juce::String (x.q, 2) + (x.isDynamic() ? "   " + tr ("se mueve {1}", signedDb (dyn[(size_t) hb])) : juce::String()); }
+    else if (hoverPeak >= 0) t = tr ("Pico en {1}   arrástralo para bajarlo", hzText (pointHz (hoverPeak)) + "  " + noteName (pointHz (hoverPeak)));
+    else if (plot.contains (mouse)) t = hzText (hzFor (mouse.x)) + "  " + noteName (hzFor (mouse.x)) + (selection.isEmpty() ? "   " + tr ("doble clic: banda nueva · con Alt: dinámica") : juce::String());
     if (t.isNotEmpty())
     {
         const float w = (float) juce::GlyphArrangement::getStringWidthInt (font (13), t) + 22; const auto r = juce::Rectangle<float> (plot.getX() + 10, plot.getBottom() - 32, w, 23);
@@ -430,19 +430,19 @@ void Graph::menuFor (int b)
     if (b >= 0)
     {
         const auto x = p.readBand (b); juce::PopupMenu shapes, places, slopes;
-        for (int i = 0; i < kNumShapes; ++i) shapes.addItem (u (shapeNames[i]), true, (int) x.shape == i, all ([i] (Graph& g, int k) { g.p.setBand (k, fShape, (float) i); }));
-        for (int i = 0; i < 5; ++i) places.addItem (u (placeNames[i]), true, (int) x.place == i, all ([i] (Graph& g, int k) { g.p.setBand (k, fPlace, (float) i); }));
-        for (int s : { 6, 12, 18, 24, 36, 48, 72, 96, 97 }) slopes.addItem (s == 97 ? juce::String ("Muro") : juce::String (s) + " dB/oct", true, juce::roundToInt (x.slope) == s, all ([s] (Graph& g, int k) { g.p.setBand (k, fSlope, (float) s); }));
+        for (int i = 0; i < kNumShapes; ++i) shapes.addItem (tr (shapeNames[i]), true, (int) x.shape == i, all ([i] (Graph& g, int k) { g.p.setBand (k, fShape, (float) i); }));
+        for (int i = 0; i < 5; ++i) places.addItem (tr (placeNames[i]), true, (int) x.place == i, all ([i] (Graph& g, int k) { g.p.setBand (k, fPlace, (float) i); }));
+        for (int s : { 6, 12, 18, 24, 36, 48, 72, 96, 97 }) slopes.addItem (s == 97 ? tr ("Muro") : juce::String (s) + " dB/oct", true, juce::roundToInt (x.slope) == s, all ([s] (Graph& g, int k) { g.p.setBand (k, fSlope, (float) s); }));
         const auto split = [&] (int a, int c) { return all ([a, c] (Graph& g, int k) { auto n = g.p.readBand (k); g.p.setBand (k, fPlace, (float) a); n.place = (Place) c; g.p.addBand (n); }); };
-        places.addSeparator(); places.addItem ("Separar en izquierda y derecha", split (1, 2)); places.addItem ("Separar en medio y lados", split (3, 4));
-        m.addSubMenu ("Forma", shapes); m.addSubMenu ("Pendiente", slopes); m.addSubMenu ("Canal", places);
-        m.addItem (x.dyn == Dyn::off ? u ("Hacer dinámica") : u ("Dejar fija"), canBeDynamic (x.shape), false, all ([on = x.dyn == Dyn::off] (Graph& g, int k) { if (! on) { g.p.setBand (k, fDyn, 0); return; } g.p.setBand (k, fRelative, 1); g.p.setBand (k, fThresh, -12); if (g.p.getBand (k, fRange) == 0) g.p.setBand (k, fRange, -4); g.p.setBand (k, fDyn, 1); }));
-        m.addSeparator(); m.addItem ("Invertir ganancia", hasGain (x.shape), false, all ([] (Graph& g, int k) { g.p.setBand (k, fGain, -g.p.getBand (k, fGain)); g.p.setBand (k, fRange, -g.p.getBand (k, fRange)); }));
-        m.addItem (x.on ? "Apagar" : "Encender", all ([on = x.on] (Graph& g, int k) { g.p.setBand (k, fOn, on ? 0.0f : 1.0f); })); m.addItem ("Copiar", [safe] { if (safe != nullptr) safe->copyBands(); });
+        places.addSeparator(); places.addItem (tr ("Separar en izquierda y derecha"), split (1, 2)); places.addItem (tr ("Separar en medio y lados"), split (3, 4));
+        m.addSubMenu (tr ("Forma"), shapes); m.addSubMenu (tr ("Pendiente"), slopes); m.addSubMenu (tr ("Canal"), places);
+        m.addItem (x.dyn == Dyn::off ? tr ("Hacer dinámica") : tr ("Dejar fija"), canBeDynamic (x.shape), false, all ([on = x.dyn == Dyn::off] (Graph& g, int k) { if (! on) { g.p.setBand (k, fDyn, 0); return; } g.p.setBand (k, fRelative, 1); g.p.setBand (k, fThresh, -12); if (g.p.getBand (k, fRange) == 0) g.p.setBand (k, fRange, -4); g.p.setBand (k, fDyn, 1); }));
+        m.addSeparator(); m.addItem (tr ("Invertir ganancia"), hasGain (x.shape), false, all ([] (Graph& g, int k) { g.p.setBand (k, fGain, -g.p.getBand (k, fGain)); g.p.setBand (k, fRange, -g.p.getBand (k, fRange)); }));
+        m.addItem (x.on ? tr ("Apagar") : tr ("Encender"), all ([on = x.on] (Graph& g, int k) { g.p.setBand (k, fOn, on ? 0.0f : 1.0f); })); m.addItem (tr ("Copiar"), [safe] { if (safe != nullptr) safe->copyBands(); });
     }
-    m.addItem ("Pegar bandas", [safe] { if (safe != nullptr) safe->pasteBands(); }); 
-    if (b >= 0) { m.addSeparator(); m.addItem ("Borrar", [safe] { if (safe != nullptr) safe->deleteSelected(); }); }
-    else { m.addItem ("Seleccionar todas", [safe] { if (safe == nullptr) return; juce::Array<int> s; for (int k = 0; k < kBands; ++k) if (safe->p.getBand (k, fOn) > 0.5f) s.add (k); safe->select (s); }); m.addItem ("Borrar todas las bandas", [safe] { if (safe != nullptr) { safe->select ({}); safe->p.clearBands(); } }); }
+    m.addItem (tr ("Pegar bandas"), [safe] { if (safe != nullptr) safe->pasteBands(); }); 
+    if (b >= 0) { m.addSeparator(); m.addItem (tr ("Borrar"), [safe] { if (safe != nullptr) safe->deleteSelected(); }); }
+    else { m.addItem (tr ("Seleccionar todas"), [safe] { if (safe == nullptr) return; juce::Array<int> s; for (int k = 0; k < kBands; ++k) if (safe->p.getBand (k, fOn) > 0.5f) s.add (k); safe->select (s); }); m.addItem (tr ("Borrar todas las bandas"), [safe] { if (safe != nullptr) { safe->select ({}); safe->p.clearBands(); } }); }
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition().withParentComponent (getTopLevelComponent()));
 }
 } // namespace ui
@@ -452,52 +452,53 @@ using namespace ui;
 
 MatizView::MatizView (MatizProcessor& shown, MatizEditor& ed)
     : graph (shown), p (shown), editor (ed),
-      phase ({ "Latencia cero", "Natural", "Lineal" }, u ("Latencia cero: para grabar y mezclar. Natural: la fase de un EQ analógico hasta 20 kHz. Lineal: no toca la fase; para máster y pistas con varios micros.")),
-      resolution ({ "Baja", "Media", "Alta", u ("Máx.") }, u ("Resolución de la fase lineal. Más alta: más precisa en graves y más latencia.")),
-      character ({ "Limpio", "Sutil", u ("Cálido") }, u ("Saturación de todo el EQ. Sutil: armónicos impares. Cálido: también pares.")),
-      place ({ u ("Estéreo"), "I", "D", "Medio", "Lados" }, u ("En qué parte de la imagen actúa esta banda.")),
-      mode ({ "Fija", u ("Dinámica"), "Espectral" }, u ("Fija: EQ normal. Dinámica: la banda entera se mueve con el nivel. Espectral: dentro de la banda, solo se mueve lo que sobresale.")),
-      react ({ "Todo", "Ataques", "Cuerpo" }, u ("Todo: sigue el nivel. Ataques: solo los golpes. Cuerpo: deja pasar el golpe y actúa después.")),
-      intensity ({ "Suave", "Normal", "Fuerte" }, u ("Cuánto cambia la propuesta.")),
-      target ({ "Su propio tono", "Voz", "Mezcla" }, u ("Su propio tono: solo corrige lo que sobra en esta pista. Voz y Mezcla: además la acercan un poco a un balance de referencia.")),
-      freq ("Frecuencia", u ("Escribe 2k, 440 o una nota: A3, C#2+13.")), gain ("Ganancia", u ("Lo que sube o baja siempre.")), q ("Q", u ("Ancho. También con la rueda del ratón sobre el punto.")), slope ("Pendiente", u ("De 6 a 96 dB por octava, sin escalones. Al máximo, Muro.")),
-      range ("Movimiento", u ("Cuánto puede llegar a moverse. Negativo: baja. Positivo: sube.")), attack ("Ataque", u ("Lo que tarda en llegar, en milisegundos reales.")), release (u ("Recuperación"), u ("Lo que tarda en volver, en milisegundos reales.")),
-      density ("Detalle", u ("Bajo: zonas anchas. Alto: resonancias finas.")), scLow ("Desde", u ("Lo que oye el detector empieza aquí.")), scHigh ("Hasta", u ("Lo que oye el detector acaba aquí.")),
-      drive ("Empuje", u ("Cuánto satura el Carácter. En Limpio no hace nada.")), scale ("Escala", u ("Multiplica todas las ganancias a la vez: 0 % es plano, 200 % el doble.")), output ("Salida", "Nivel final."), balance ("Balance", u ("Izquierda o derecha."))
+      phase ({ tr ("Latencia cero"), tr ("Natural"), tr ("Lineal") }, tr ("Latencia cero: para grabar y mezclar. Natural: la fase de un EQ analógico hasta 20 kHz. Lineal: no toca la fase; para máster y pistas con varios micros.")),
+      resolution ({ tr ("Baja"), tr ("Media"), tr ("Alta"), tr ("Máx.") }, tr ("Resolución de la fase lineal. Más alta: más precisa en graves y más latencia.")),
+      character ({ tr ("Limpio"), tr ("Sutil"), tr ("Cálido") }, tr ("Saturación de todo el EQ. Sutil: armónicos impares. Cálido: también pares.")),
+      place ({ tr ("Estéreo"), tr ("I|canal"), tr ("D|canal"), tr ("Medio"), tr ("Lados") }, tr ("En qué parte de la imagen actúa esta banda.")),
+      mode ({ tr ("Fija"), tr ("Dinámica"), tr ("Espectral") }, tr ("Fija: EQ normal. Dinámica: la banda entera se mueve con el nivel. Espectral: dentro de la banda, solo se mueve lo que sobresale.")),
+      react ({ tr ("Todo"), tr ("Ataques"), tr ("Cuerpo") }, tr ("Todo: sigue el nivel. Ataques: solo los golpes. Cuerpo: deja pasar el golpe y actúa después.")),
+      intensity ({ tr ("Suave"), tr ("Normal"), tr ("Fuerte") }, tr ("Cuánto cambia la propuesta.")),
+      freq (tr ("Frecuencia"), tr ("Escribe 2k, 440 o una nota: A3, C#2+13.")), gain (tr ("Ganancia"), tr ("Lo que sube o baja siempre.")), q ("Q", tr ("Ancho. También con la rueda del ratón sobre el punto.")), slope (tr ("Pendiente"), tr ("De 6 a 96 dB por octava, sin escalones. Al máximo, Muro.")),
+      range (tr ("Movimiento"), tr ("Cuánto puede llegar a moverse. Negativo: baja. Positivo: sube.")), attack (tr ("Ataque"), tr ("Lo que tarda en llegar, en milisegundos reales.")), release (tr ("Recuperación"), tr ("Lo que tarda en volver, en milisegundos reales.")),
+      density (tr ("Detalle"), tr ("Bajo: zonas anchas. Alto: resonancias finas.")), scLow (tr ("Desde"), tr ("Lo que oye el detector empieza aquí.")), scHigh (tr ("Hasta"), tr ("Lo que oye el detector acaba aquí.")),
+      drive (tr ("Empuje"), tr ("Cuánto satura el Carácter. En Limpio no hace nada.")), scale (tr ("Escala"), tr ("Multiplica todas las ganancias a la vez: 0 % es plano, 200 % el doble.")), output (tr ("Salida"), tr ("Nivel final.")), balance (tr ("Balance"), tr ("Izquierda o derecha."))
 {
     setWantsKeyboardFocus (true);
     cardLayer.draw = [this] (juce::Graphics& g) { paintCard (g); };
     cardLayer.click = [this] (juce::Point<int> c) { for (size_t i = 0; i < rows.size() && i < chosen.size(); ++i) if (rows[i].contains (c + card.getPosition())) { chosen[i] = ! chosen[i]; cardLayer.repaint(); } };
     noteLayer.setInterceptsMouseClicks (false, false);
     noteLayer.draw = [this] (juce::Graphics& g) { if (note.isEmpty()) return; const auto r = noteLayer.getLocalBounds().toFloat(); g.setColour (colours::ivory); g.fillRoundedRectangle (r, 16); g.setColour (colours::bg); g.setFont (font (14, true)); g.drawText (note, r, juce::Justification::centred); };
-    for (auto* c : std::initializer_list<juce::Component*> { &graph, &presets, &undo, &redo, &ab, &copyAb, &tracks, &bypass, &sketchB, &matchB, &holeB, &adaptB, &viewB, &autoB, &invertB, &phase, &resolution, &character, &drive, &scale, &output, &balance }) addAndMakeVisible (c);
-    addChildComponent (cardLayer); addChildComponent (noteLayer);
-    for (auto* c : std::initializer_list<juce::Component*> { &on, &remove, &zone, &delta, &shape, &place, &freq, &gain, &q, &slope, &mode, &range, &meter, &measureB, &relative, &below, &ext, &freeB, &react, &attack, &release, &density, &scLow, &scHigh, &applyB, &laterB, &closeB, &intensity, &target }) addChildComponent (c);
+    for (auto* c : std::initializer_list<juce::Component*> { &graph, &presets, &undo, &redo, &ab, &copyAb, &tracks, &bypass, &sketchB, &matchB, &holeB, &adaptB, &viewB, &sizeB, &langB, &autoB, &invertB, &phase, &resolution, &character, &drive, &scale, &output, &balance }) addAndMakeVisible (c);
+    addChildComponent (resetB); addChildComponent (cardLayer); addChildComponent (noteLayer);
+    for (auto* c : std::initializer_list<juce::Component*> { &on, &remove, &zone, &delta, &shape, &place, &freq, &gain, &q, &slope, &mode, &range, &meter, &measureB, &relative, &below, &ext, &freeB, &react, &attack, &release, &density, &scLow, &scHigh, &applyB, &laterB, &closeB, &intensity, &ownB, &starB }) addChildComponent (c);
 
     phase.attach (p, ParamIDs::phase); resolution.attach (p, ParamIDs::resolution); character.attach (p, ParamIDs::character);
     for (auto* k : { &drive, &scale, &output, &balance, &scLow, &scHigh }) k->setHorizontal();
     drive.attach (p, ParamIDs::drive); scale.attach (p, ParamIDs::scale); output.attach (p, ParamIDs::output); balance.attach (p, ParamIDs::balance);
 
-    const auto button = [] (juce::TextButton& b, const char* text, const char* tip, std::function<void()> f) { b.setButtonText (u (text)); b.setTooltip (u (tip)); b.onClick = std::move (f); };
-    presets.setTextWhenNothingSelected ("Presets"); presets.onChange = [this] { presetChosen (presets.getSelectedId()); };
-    button (undo, "Deshacer", "Deshace el último cambio.", [this] { p.undo(); }); button (redo, "Rehacer", "Vuelve a hacer lo deshecho.", [this] { p.redo(); });
-    button (ab, "A | b", "Alterna entre dos juegos de ajustes.", [this] { p.switchSlot(); }); button (copyAb, "Copiar a B", "Copia los ajustes actuales al otro juego.", [this] { p.copyToOtherSlot(); });
-    button (tracks, "Pistas", "Ver y ecualizar desde aquí las demás pistas que tienen Matiz, o superponer su espectro para ver dónde chocan.", [this] { trackMenu(); });
-    button (viewB, "Vista", "Escala, analizador, teclado de notas y tamaño.", [this] { viewMenu(); });
-    button (sketchB, "Dibujar", "Dibuja la curva de un trazo y Matiz la convierte en bandas.", [this] { graph.sketching = sketchB.getToggleState(); }); sketchB.setClickingTogglesState (true); graph.onSketchDone = [this] { sketchB.setToggleState (false, juce::dontSendNotification); };
-    button (matchB, "Igualar", "Acerca el tono de esta pista al de una referencia: un archivo, la cadena lateral u otra pista.", [this] { matchMenu(); });
-    button (holeB, "Hacer hueco", "Escucha la pista de la cadena lateral (por ejemplo la voz) y propone bandas dinámicas para que esta no la tape.", [this] { openCard (! holeOpen || adaptCard, false); });
-    button (adaptB, "Adaptar", "Propone una EQ para lo que suena en esta pista. No cambia nada hasta que pulses Aplicar.", [this] { const bool o = ! holeOpen || ! adaptCard; if (o) p.adapt (false); openCard (o, true); });
-    button (bypass, "Bypass", "Escucha la señal original, sin saltos ni cambio de latencia.", {}); bypass.setClickingTogglesState (true); bypassAtt = std::make_unique<ButtonAtt> (p.getState(), ParamIDs::bypass, bypass);
-    button (autoB, "Auto", "Autoganancia: compensa el volumen que añade o quita la curva. Se calcula de los ajustes, así que no se mueve con la música.", {}); autoB.setClickingTogglesState (true); autoAtt = std::make_unique<ButtonAtt> (p.getState(), ParamIDs::autoGain, autoB);
-    button (invertB, "Fase", "Invierte la polaridad de la salida.", {}); invertB.setClickingTogglesState (true); invertAtt = std::make_unique<ButtonAtt> (p.getState(), ParamIDs::invert, invertB);
-    button (on, "Activa", "Enciende o apaga la banda. También con Alt + clic en el punto.", {}); button (remove, "Borrar", "Borra la banda.", [this] { graph.deleteSelected(); });
-    button (zone, "Oír zona", "Mientras está encendido se oye solo la zona de esta banda.", [this] { p.soloDelta = false; p.soloBand = zone.getToggleState() ? band : -1; delta.setToggleState (false, juce::dontSendNotification); }); zone.setClickingTogglesState (true);
-    button (delta, "Oír cambio", "Se oye solo lo que esta banda añade o quita.", [this] { p.soloDelta = true; p.soloBand = delta.getToggleState() ? band : -1; zone.setToggleState (false, juce::dontSendNotification); }); delta.setClickingTogglesState (true);
-    button (measureB, "Medir", "Pone el umbral en el nivel habitual de esta zona, según lo que ha sonado hasta ahora.", [this] { if (band >= 0) { const float t = p.getEngine().uiTypical[(size_t) band].load(); if (t == 0) message ("Reproduce unos segundos y vuelve a pulsar Medir."); else p.setBand (band, fThresh, t); } });
-    button (relative, "Relativo", "El umbral se mide respecto al resto de la señal: funciona igual con la pista alta o baja.", {}); button (below, "Por debajo", "Actúa cuando el nivel cae por debajo del umbral, en vez de cuando lo supera.", {});
-    button (ext, "Oye la lateral", "Se mueve según la pista elegida en Cadena lateral de Logic.", {}); button (freeB, "Oye otra zona", "El detector escucha la zona que elijas en vez de la de la banda.", {});
-    button (applyB, "Aplicar", "Añade las bandas marcadas. Después las puedes retocar como cualquier otra.", [this]
+    const auto button = [] (juce::TextButton& b, const juce::String& text, const juce::String& tip, std::function<void()> f) { b.setButtonText (text); b.setTooltip (tip); b.onClick = std::move (f); };
+    presets.setTextWhenNothingSelected (tr ("Presets")); presets.onChange = [this] { presetChosen (presets.getSelectedId()); };
+    button (undo, tr ("Deshacer"), tr ("Deshace el último cambio."), [this] { p.undo(); }); button (redo, tr ("Rehacer"), tr ("Vuelve a hacer lo deshecho."), [this] { p.redo(); });
+    button (ab, "A | b", tr ("Alterna entre dos juegos de ajustes."), [this] { p.switchSlot(); }); button (copyAb, tr ("Copiar a {1}", "B"), tr ("Copia los ajustes actuales al otro juego."), [this] { p.copyToOtherSlot(); });
+    button (tracks, tr ("Pistas"), tr ("Ver y ecualizar desde aquí las demás pistas que tienen Matiz, o superponer su espectro para ver dónde chocan."), [this] { trackMenu(); });
+    button (viewB, tr ("Vista"), tr ("Escala, analizador y teclado de notas."), [this] { viewMenu(); });
+    button (sizeB, "100 %", tr ("Tamaño de la ventana, de 50 % a 200 %. También arrastrando la esquina."), [this] { sizeMenu(); }); button (langB, juce::String (lang::info (lang::current()).code).toUpperCase(), tr ("Idioma"), [this] { langMenu(); });
+    button (resetB, tr ("Restablecer"), tr ("Quita lo que ha puesto Adaptar y deja tus bandas como estaban."), [this] { graph.select ({}); if (p.resetAdvice() > 0) message (tr ("Quitado lo que puso Adaptar. Con Deshacer vuelve.")); });
+    button (sketchB, tr ("Dibujar"), tr ("Dibuja la curva de un trazo y Matiz la convierte en bandas."), [this] { graph.sketching = sketchB.getToggleState(); }); sketchB.setClickingTogglesState (true); graph.onSketchDone = [this] { sketchB.setToggleState (false, juce::dontSendNotification); };
+    button (matchB, tr ("Igualar"), tr ("Acerca el tono de esta pista al de una referencia: un archivo, la cadena lateral u otra pista."), [this] { matchMenu(); });
+    button (holeB, tr ("Hacer hueco"), tr ("Escucha la pista de la cadena lateral (por ejemplo la voz) y propone bandas dinámicas para que esta no la tape."), [this] { openCard (! holeOpen || adaptCard, false); });
+    button (adaptB, tr ("Adaptar"), tr ("Propone una EQ para lo que suena en esta pista. No cambia nada hasta que pulses Aplicar."), [this] { const bool o = ! holeOpen || ! adaptCard; if (o) p.adapt (false); openCard (o, true); });
+    button (bypass, tr ("Bypass"), tr ("Escucha la señal original, sin saltos ni cambio de latencia."), {}); bypass.setClickingTogglesState (true); bypassAtt = std::make_unique<ButtonAtt> (p.getState(), ParamIDs::bypass, bypass);
+    button (autoB, tr ("Auto"), tr ("Autoganancia: compensa el volumen que añade o quita la curva. Se calcula de los ajustes, así que no se mueve con la música."), {}); autoB.setClickingTogglesState (true); autoAtt = std::make_unique<ButtonAtt> (p.getState(), ParamIDs::autoGain, autoB);
+    button (invertB, tr ("Fase|polaridad"), tr ("Invierte la polaridad de la salida."), {}); invertB.setClickingTogglesState (true); invertAtt = std::make_unique<ButtonAtt> (p.getState(), ParamIDs::invert, invertB);
+    button (on, tr ("Activa"), tr ("Enciende o apaga la banda. También con Alt + clic en el punto."), {}); button (remove, tr ("Borrar"), tr ("Borra la banda."), [this] { graph.deleteSelected(); });
+    button (zone, tr ("Oír zona"), tr ("Mientras está encendido se oye solo la zona de esta banda."), [this] { p.soloDelta = false; p.soloBand = zone.getToggleState() ? band : -1; delta.setToggleState (false, juce::dontSendNotification); }); zone.setClickingTogglesState (true);
+    button (delta, tr ("Oír cambio"), tr ("Se oye solo lo que esta banda añade o quita."), [this] { p.soloDelta = true; p.soloBand = delta.getToggleState() ? band : -1; zone.setToggleState (false, juce::dontSendNotification); }); delta.setClickingTogglesState (true);
+    button (measureB, tr ("Medir"), tr ("Pone el umbral en el nivel habitual de esta zona, según lo que ha sonado hasta ahora."), [this] { if (band >= 0) { const float t = p.getEngine().uiTypical[(size_t) band].load(); if (t == 0) message (tr ("Reproduce unos segundos y vuelve a pulsar Medir.")); else p.setBand (band, fThresh, t); } });
+    button (relative, tr ("Relativo"), tr ("El umbral se mide respecto al resto de la señal: funciona igual con la pista alta o baja."), {}); button (below, tr ("Por debajo"), tr ("Actúa cuando el nivel cae por debajo del umbral, en vez de cuando lo supera."), {});
+    button (ext, tr ("Oye la lateral"), tr ("Se mueve según la pista elegida en Cadena lateral de Logic."), {}); button (freeB, tr ("Oye otra zona"), tr ("El detector escucha la zona que elijas en vez de la de la banda."), {});
+    button (applyB, tr ("Aplicar"), tr ("Añade las bandas marcadas. Después las puedes retocar como cualquier otra."), [this]
     {
         juce::Array<int> before, made; for (int b = 0; b < kBands; ++b) if (p.getBand (b, fOn) > 0.5f) before.add (b);
         if (adaptCard) { std::vector<Advice> a; for (size_t i = 0; i < p.adapter.advice.size(); ++i) if (i < chosen.size() && chosen[i]) a.push_back (p.adapter.advice[i]); p.applyAdvice (a); }
@@ -506,7 +507,7 @@ MatizView::MatizView (MatizProcessor& shown, MatizEditor& ed)
         for (int b = 0; b < kBands; ++b) if (p.getBand (b, fOn) > 0.5f && ! before.contains (b)) made.add (b);
         holeOpen = false; graph.ghosts.clear(); graph.select (made); layoutUnmask();
     });
-    button (laterB, "Buscar otra vez", "Vuelve a escuchar, contando con las bandas que ya hay.", [this] { if (adaptCard) p.adapt (true); else p.searchAgain(); chosen.clear(); graph.ghosts.clear(); layoutUnmask(); }); button (closeB, "Ocultar", "Cierra sin aplicar nada.", [this] { openCard (false, adaptCard); });
+    button (laterB, tr ("Buscar otra vez"), tr ("Vuelve a escuchar, contando con las bandas que ya hay."), [this] { if (adaptCard) p.adapt (true); else p.searchAgain(); chosen.clear(); graph.ghosts.clear(); layoutUnmask(); }); button (closeB, tr ("Ocultar"), tr ("Cierra sin aplicar nada."), [this] { openCard (false, adaptCard); });
     applyB.setColour (juce::TextButton::buttonColourId, colours::side); applyB.setColour (juce::TextButton::textColourOffId, colours::bg);
     intensity.selected = 1; intensity.onEdit = [this] (int i)
     {
@@ -515,7 +516,7 @@ MatizView::MatizView (MatizProcessor& shown, MatizEditor& ed)
         else { p.unmasker.intensity = v; if (p.unmasker.getState() == Unmasker::State::ready) p.unmasker.analyse(); }
         chosen.assign ((size_t) cardCount(), true); layoutUnmask();
     };
-    target.onEdit = [this] (int i) { p.adapter.target = (Adapter::Target) i; if (const auto s = p.adapter.getState(); s == Adapter::State::ready || s == Adapter::State::nothing) p.adapter.analyse(); chosen.assign ((size_t) cardCount(), true); layoutUnmask(); };
+    button (ownB, {}, {}, [this] { kindMenu (ownB, false); }); button (starB, {}, tr ("Qué suena en la pista de la cadena lateral, la que debe destacar. Se le hace sitio donde mejor se la entiende."), [this] { kindMenu (starB, true); });
 
     // Lo que se toca en el panel vale para todas las bandas seleccionadas
     const auto ratio = [this] (BandField f, float lo, float hi) { return [this, f, lo, hi] (double a, double b) { if (a > 0) forOthers ([&] (int k) { p.setBand (k, f, juce::jlimit (lo, hi, (float) (p.getBand (k, f) * b / a))); }); }; };
@@ -568,15 +569,16 @@ void MatizView::tick()
     graph.tick(); if (meter.isVisible()) meter.repaint();
     for (int c = 0; c < 2; ++c) { const float v = p.getEngine().uiPeak[c].load(), db = juce::Decibels::gainToDecibels (v, -80.0f); level[(size_t) c] = db; hold[(size_t) c] = juce::jmax (hold[(size_t) c], db); } repaint (meterBox);
     const auto set = [] (juce::TextButton& b, const juce::String& t) { if (b.getButtonText() != t) b.setButtonText (t); };
-    set (ab, p.getSlot() == 0 ? "A | b" : "a | B"); set (copyAb, p.getSlot() == 0 ? "Copiar a B" : "Copiar a A"); set (tracks, &p == &editor.own ? juce::String ("Pistas") : p.displayName()); tracks.setToggleState (&p != &editor.own, juce::dontSendNotification);
-    set (autoB, p.getParam (ParamIDs::autoGain) > 0.5f ? "Auto " + juce::String (p.getEngine().uiAutoGain.load(), 1) : juce::String ("Auto")); undo.setEnabled (p.canUndo()); redo.setEnabled (p.canRedo());
+    set (ab, p.getSlot() == 0 ? "A | b" : "a | B"); set (copyAb, tr ("Copiar a {1}", p.getSlot() == 0 ? "B" : "A")); set (tracks, &p == &editor.own ? tr ("Pistas") : p.displayName()); tracks.setToggleState (&p != &editor.own, juce::dontSendNotification);
+    set (autoB, p.getParam (ParamIDs::autoGain) > 0.5f ? tr ("Auto") + " " + juce::String (p.getEngine().uiAutoGain.load(), 1) : tr ("Auto")); undo.setEnabled (p.canUndo()); redo.setEnabled (p.canRedo());
     const bool lin = p.getParam (ParamIDs::phase) > 1.5f; if (resolution.isVisible() != lin) { resolution.setVisible (lin); repaint(); }
     if (band >= 0)
     {
         const auto x = p.readBand (band); const bool can = canBeDynamic (x.shape), d = can && x.dyn != Dyn::off; if (d != wasDyn || (d && x.dyn == Dyn::spectral) != wasSpec || x.freeSc != wasFree || can != mode.isVisible() || hasGain (x.shape) != gain.slider.isEnabled()) refreshPanel();
         const auto col = hueFor (x.freq); for (auto* k : { &freq, &gain, &q, &slope, &range, &attack, &release, &density }) k->setAccent (col); for (auto* s : { &place, &mode, &react }) if (s->accent != col) { s->accent = col; s->repaint(); } if (shape.accent != col) { shape.accent = col; shape.repaint(); } meter.accent = col;
-        set (ext, x.external && ! p.getEngine().scActive.load() ? u ("Lateral: sin señal") : u ("Oye la lateral"));
+        set (ext, x.external && ! p.getEngine().scActive.load() ? tr ("Lateral: sin señal") : tr ("Oye la lateral"));
     }
+    set (sizeB, juce::String (editor.percent()) + " %"); resetB.setVisible (p.canResetAdvice());
     if (noteTicks > 0 && --noteTicks == 0) { note.clear(); noteLayer.setVisible (false); }
     if (holeOpen) { if ((int) rows.size() != n || applyB.isVisible() != cardReady()) layoutUnmask(); cardLayer.repaint(); }
     if (p.getPresetVersion() != seenPreset) { seenPreset = p.getPresetVersion(); userSelected = -1; rebuildPresets(); presets.setSelectedId (p.getCurrentProgram() + 1, juce::dontSendNotification); graph.select ({}); }
@@ -584,14 +586,14 @@ void MatizView::tick()
 
 juce::String MatizView::unmaskText() const
 {
-    if (p.unmaskDone) return u ("Propuesta aplicada: esta pista cede solo cuando suena la otra. Con Buscar otra vez vuelve a escuchar contando con lo ya aplicado.");
-    if (! p.sidechainOn() || p.unmasker.getState() == Unmasker::State::waiting) return u ("Pon Matiz en la pista que debe ceder (la guitarra) y elige la que quieres que se oiga (la voz) en Cadena lateral, arriba a la derecha de la ventana. Luego dale a reproducir.");
+    if (p.unmaskDone) return tr ("Propuesta aplicada: esta pista cede solo cuando suena la otra. Con Buscar otra vez vuelve a escuchar contando con lo ya aplicado.");
+    if (! p.sidechainOn() || p.unmasker.getState() == Unmasker::State::waiting) return tr ("Pon Matiz en la pista que debe ceder (la guitarra) y elige la que quieres que se oiga (la voz) en Cadena lateral, arriba a la derecha de la ventana. Luego dale a reproducir.");
     switch (p.unmasker.getState())
     {
-        case Unmasker::State::copy: return u ("Por la cadena lateral llega esta misma pista, no otra. Elige la voz, o la pista que quieras destacar, en Cadena lateral.");
-        case Unmasker::State::listening: return u ("Escuchando las dos pistas a la vez… ") + juce::String (juce::roundToInt (p.unmasker.progress() * 100)) + " %";
-        case Unmasker::State::nothing: return u ("No se tapan: no hace falta tocar nada.");
-        default: return u ("Aquí es donde esta pista tapa a la otra. Si aplicas estas bandas, cederá solo cuando la otra suene. Clic en una para quitarla o ponerla.");
+        case Unmasker::State::copy: return tr ("Por la cadena lateral llega esta misma pista, no otra. Elige la voz, o la pista que quieras destacar, en Cadena lateral.");
+        case Unmasker::State::listening: return tr ("Escuchando las dos pistas a la vez… {1} %", juce::roundToInt (p.unmasker.progress() * 100));
+        case Unmasker::State::nothing: return tr ("No se tapan: no hace falta tocar nada.");
+        default: return tr ("Aquí es donde esta pista tapa a la otra. Si aplicas estas bandas, cederá solo cuando la otra suene. Clic en una para quitarla o ponerla.");
     }
 }
 
@@ -602,22 +604,22 @@ Band MatizView::cardBand (int i) const { if (adaptCard) return p.adapter.advice[
 
 void MatizView::openCard (bool open, bool adapt)
 {
-    if (open) { graph.select ({}); const float v = adapt ? p.adapter.intensity : p.unmasker.intensity; intensity.selected = v < 0.8f ? 0 : v > 1.2f ? 2 : 1; intensity.repaint(); target.selected = (int) p.adapter.target; }
+    if (open) { graph.select ({}); const float v = adapt ? p.adapter.intensity : p.unmasker.intensity; intensity.selected = v < 0.8f ? 0 : v > 1.2f ? 2 : 1; intensity.repaint(); }
     if (adaptCard && ! (open && adapt)) p.adapter.stop();
     if (! adapt) holeHidden = ! open;
     holeOpen = open; adaptCard = adapt; graph.ghosts.clear(); chosen.clear(); if (open) chosen.assign ((size_t) cardCount(), true); layoutUnmask();
 }
 
-static juce::String zoneName (double hz) { return u (hz < 120 ? "los graves" : hz < 350 ? "el cuerpo" : hz < 800 ? "la zona de caja" : hz < 1800 ? "los medios" : hz < 5000 ? "la presencia" : hz < 10000 ? "los agudos y las eses" : "el aire"); }
+static juce::String zoneName (double hz) { return tr (hz < 120 ? "los graves" : hz < 350 ? "el cuerpo" : hz < 800 ? "la zona de caja" : hz < 1800 ? "los medios" : hz < 5000 ? "la presencia" : hz < 10000 ? "los agudos y las eses" : "el aire"); }
 static juce::String adviceText (const Advice& a)
 {
     const juce::String n (juce::roundToInt (a.amount));
     switch (a.why)
     {
-        case Advice::Why::rumble: return u ("ruido grave por debajo de la pista");
-        case Advice::Why::excess: return u ("en ") + zoneName (a.band.freq) + u (" sobran unos ") + n + u (" dB casi siempre");
-        case Advice::Why::jumps:  return u ("en ") + zoneName (a.band.freq) + u (" solo salta a ratos: actúa el ") + n + u (" % del tiempo");
-        default: return a.band.shape == Shape::lowShelf ? (a.amount < 0 ? u ("menos peso en los graves") : u ("más peso en los graves")) : (a.amount < 0 ? u ("menos brillo") : u ("más brillo"));
+        case Advice::Why::rumble: return tr ("ruido grave por debajo de la pista");
+        case Advice::Why::excess: return tr ("{1}: unos {2} dB de más casi siempre", zoneName (a.band.freq), n);
+        case Advice::Why::jumps:  return tr ("{1}: solo salta a ratos, actúa el {2} % del tiempo", zoneName (a.band.freq), n);
+        default: return a.band.shape == Shape::lowShelf ? (a.amount < 0 ? tr ("menos peso en los graves") : tr ("más peso en los graves")) : (a.amount < 0 ? tr ("menos brillo") : tr ("más brillo"));
     }
 }
 
@@ -625,16 +627,42 @@ juce::String MatizView::adaptText() const
 {
     switch (p.adapter.getState())
     {
-        case Adapter::State::listening: return p.adapter.heard() == 0 ? u ("Dale a reproducir en una parte representativa de la pista. Bastan unos 8 segundos de sonido.") : u ("Escuchando esta pista… ") + juce::String (juce::roundToInt (p.adapter.progress() * 100)) + " %";
-        case Adapter::State::nothing: return u ("No encuentro nada que corregir en esta pista con lo que ya tienes puesto.");
-        default: return u ("Esto es lo que propongo para lo que ha sonado. No cambia nada hasta que pulses Aplicar. Clic en una para quitarla o ponerla.");
+        case Adapter::State::listening: return p.adapter.heard() == 0 ? tr ("Dale a reproducir en una parte representativa de la pista. Bastan unos 8 segundos de sonido.") : tr ("Escuchando esta pista… {1} %", juce::roundToInt (p.adapter.progress() * 100));
+        case Adapter::State::nothing: return tr ("No encuentro nada que corregir en esta pista con lo que ya tienes puesto.");
+        default: return tr ("Esto es lo que propongo para lo que ha sonado. No cambia nada hasta que pulses Aplicar. Clic en una para quitarla o ponerla.");
     }
+}
+
+void MatizView::nameKinds()
+{
+    const auto name = [] (const Instrument* k) { return k != nullptr ? tr (k->name) : tr ("sin indicar"); };
+    ownB.setButtonText ((adaptCard ? (p.adapter.kind != nullptr ? tr (p.adapter.kind->name) : tr ("Su propio tono")) : tr ("Esta: {1}", name (p.unmasker.own))) + u (" ▾")); starB.setButtonText (tr ("Destaca: {1}", name (p.unmasker.star)) + u (" ▾"));
+    ownB.setTooltip (adaptCard ? tr ("Di qué suena en esta pista y la propuesta se ajusta a ese instrumento. Su propio tono: solo corrige lo que sobra.") : tr ("Qué suena en esta pista, la que cede. Se respeta su cuerpo."));
+}
+
+void MatizView::kindMenu (juce::TextButton& from, bool star)
+{
+    juce::PopupMenu m, sub; const juce::Component::SafePointer<MatizView> s (this); const auto* now = star ? p.unmasker.star : p.unmasker.own; const char* group = "";
+    const auto pick = [s, star] (const Instrument* k)
+    {
+        if (s == nullptr) return; s->p.setKind (star, k); auto& a = s->p.adapter; auto& h = s->p.unmasker; // con lo ya oído basta para volver a calcular
+        if (s->adaptCard) { if (a.getState() == Adapter::State::ready || a.getState() == Adapter::State::nothing) a.analyse(); } else if (! s->p.unmaskDone && (h.getState() == Unmasker::State::ready || h.getState() == Unmasker::State::nothing)) h.analyse();
+        s->chosen.assign ((size_t) s->cardCount(), true); s->layoutUnmask();
+    };
+    m.addItem (adaptCard ? tr ("Su propio tono") : tr ("sin indicar"), true, now == nullptr, [pick] { pick (nullptr); }); m.addSeparator(); bool inside = false;
+    const auto close = [&] { if (sub.getNumItems() > 0) m.addSubMenu (tr (group), sub, true, nullptr, inside); sub = {}; inside = false; };
+    for (const auto& k : instruments())
+    {
+        if (std::strcmp (k.group, group) != 0) { close(); group = k.group; } const auto choose = [pick, one = &k] { pick (one); };
+        if (*k.group != 0) { sub.addItem (tr (k.name), true, now == &k, choose); inside |= now == &k; } else if (adaptCard) { m.addSeparator(); m.addItem (tr (k.name), true, now == &k, choose); }
+    }
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (from).withParentComponent (menuParent()));
 }
 
 void MatizView::layoutUnmask()
 {
-    const bool ready = holeOpen && cardReady(); target.setVisible (holeOpen && adaptCard); laterB.setButtonText (adaptCard ? "Escuchar otra vez" : "Buscar otra vez"); applyB.setVisible (ready); intensity.setVisible (ready); laterB.setVisible (holeOpen); closeB.setVisible (holeOpen); cardLayer.setVisible (holeOpen); cardLayer.toFront (false);
-    if (holeOpen) for (auto* c : std::initializer_list<juce::Component*> { &applyB, &laterB, &closeB, &intensity, &target }) c->toFront (false);
+    const bool ready = holeOpen && cardReady(); ownB.setVisible (holeOpen); starB.setVisible (holeOpen && ! adaptCard); nameKinds(); laterB.setButtonText (adaptCard ? tr ("Escuchar otra vez") : tr ("Buscar otra vez")); applyB.setVisible (ready); intensity.setVisible (ready); laterB.setVisible (holeOpen); closeB.setVisible (holeOpen); cardLayer.setVisible (holeOpen); cardLayer.toFront (false);
+    if (holeOpen) for (auto* c : std::initializer_list<juce::Component*> { &applyB, &laterB, &closeB, &intensity, &ownB, &starB }) c->toFront (false);
     resized(); repaint();
 }
 
@@ -648,12 +676,12 @@ void MatizView::paint (juce::Graphics& g)
     const auto pan = [&] (juce::Rectangle<int> r) { g.setColour (colours::panel); g.fillRoundedRectangle (r.toFloat(), 12); };
     if (band >= 0) { pan ({ 16, 512, 566, 206 }); if (mode.isVisible()) pan ({ 592, 512, 632, 206 }); g.setColour (hueFor (p.getBand (band, fHz))); g.fillEllipse (30, 524, 26, 26); g.setColour (colours::bg); g.setFont (font (14, true)); g.drawText (juce::String (band + 1), 30, 524, 26, 26, juce::Justification::centred);
         if (graph.selection.size() > 1) { g.setColour (colours::muted); g.setFont (font (13)); g.drawText ("+" + juce::String (graph.selection.size() - 1), 60, 524, 30, 26, juce::Justification::centredLeft); }
-        if (mode.isVisible() && ! wasDyn) { g.setColour (colours::dim); g.setFont (font (14)); g.drawFittedText (u ("Banda fija. Elige Dinámica para que se mueva con el nivel, o Espectral para que solo baje lo que sobresale dentro de ella."), 640, 570, 536, 100, juce::Justification::centred, 3, 1.0f); } }
+        if (mode.isVisible() && ! wasDyn) { g.setColour (colours::dim); g.setFont (font (14)); g.drawFittedText (tr ("Banda fija. Elige Dinámica para que se mueva con el nivel, o Espectral para que solo baje lo que sobresale dentro de ella."), 640, 570, 536, 100, juce::Justification::centred, 3, 1.0f); } }
     else
     {
-        pan ({ 16, 512, 1208, 206 }); g.setColour (colours::text); g.setFont (font (17, true)); g.drawText (u ("Doble clic en la gráfica para crear una banda"), 16, 548, 1208, 26, juce::Justification::centred);
-        g.setColour (colours::muted); g.setFont (font (14)); const char* tips2[] = { "Con Alt sale dinámica. Arrastra el punto para afinar, la rueda cambia el ancho y Alt + arrastrar cambia cuánto se mueve.", "Acércate a un pico del espectro y arrástralo hacia abajo para quitarlo.", "Arrastra sobre el fondo para seleccionar varias. Clic derecho para ver todo lo demás." };
-        for (int i = 0; i < 3; ++i) g.drawText (u (tips2[i]), 16, 584 + i * 26, 1208, 22, juce::Justification::centred);
+        pan ({ 16, 512, 1208, 206 }); g.setColour (colours::text); g.setFont (font (17, true)); g.drawText (tr ("Doble clic en la gráfica para crear una banda"), 16, 548, 1208, 26, juce::Justification::centred);
+        g.setColour (colours::muted); g.setFont (font (14)); const juce::String tips2[] = { tr ("Con Alt sale dinámica. Arrastra el punto para afinar, la rueda cambia el ancho y Alt + arrastrar cambia cuánto se mueve."), tr ("Acércate a un pico del espectro y arrástralo hacia abajo para quitarlo."), tr ("Arrastra sobre el fondo para seleccionar varias. Clic derecho para ver todo lo demás.") };
+        for (int i = 0; i < 3; ++i) g.drawText (tips2[i], 16, 584 + i * 26, 1208, 22, juce::Justification::centred);
     }
     // Medidor de salida
     { auto m = meterBox.toFloat(); g.setColour (colours::well); g.fillRoundedRectangle (m, 8); const auto y = [&] (float db) { return juce::jmap (juce::jlimit (-60.0f, 0.0f, db), -60.0f, 0.0f, m.getBottom() - 6, m.getY() + 26); };
@@ -663,8 +691,8 @@ void MatizView::paint (juce::Graphics& g)
 
 void MatizView::resized()
 {
-    presets.setBounds (110, 13, 226, 30); undo.setBounds (346, 13, 82, 30); redo.setBounds (432, 13, 76, 30); ab.setBounds (518, 13, 54, 30); copyAb.setBounds (576, 13, 92, 30); tracks.setBounds (678, 13, 98, 30);
-    resolution.setBounds (0, 0, 0, 0); phase.setBounds (868, 13, 262, 30); bypass.setBounds (1140, 13, 84, 30); viewB.setBounds (786, 13, 72, 30);
+    presets.setBounds (106, 13, 190, 30); undo.setBounds (302, 13, 82, 30); redo.setBounds (388, 13, 74, 30); ab.setBounds (468, 13, 50, 30); copyAb.setBounds (522, 13, 86, 30); tracks.setBounds (614, 13, 86, 30); sizeB.setBounds (778, 13, 58, 30); langB.setBounds (840, 13, 38, 30); resetB.setBounds (28, 64, 112, 26);
+    resolution.setBounds (0, 0, 0, 0); phase.setBounds (884, 13, 258, 30); bypass.setBounds (1148, 13, 76, 30); viewB.setBounds (704, 13, 70, 30);
     graph.setBounds (16, 54, 1158, 450); meterBox = { 1182, 54, 42, 430 }; resolution.setBounds (900, 64, 230, 26);
     on.setBounds (92, 524, 70, 26); zone.setBounds (170, 524, 84, 26); delta.setBounds (260, 524, 94, 26); place.setBounds (362, 524, 210, 26);
     shape.setBounds (28, 562, 200, 104); remove.setBounds (28, 678, 200, 28); int x = 236; for (auto* k : { &freq, &gain, &q, &slope }) { k->setBounds (x, 574, 84, 126); x += 85; }
@@ -675,20 +703,20 @@ void MatizView::resized()
     adaptB.setBounds (16, 733, 84, 32); holeB.setBounds (106, 733, 112, 32); matchB.setBounds (224, 733, 76, 32); sketchB.setBounds (306, 733, 78, 32); character.setBounds (398, 733, 192, 32); drive.setBounds (598, 728, 122, 40); scale.setBounds (726, 728, 122, 40); balance.setBounds (854, 728, 118, 40); output.setBounds (978, 728, 124, 40); autoB.setBounds (1108, 733, 66, 32); invertB.setBounds (1178, 733, 46, 32);
     const int n = holeOpen ? cardCount() : 0; card = holeOpen ? juce::Rectangle<int> (16, 512, 1208, 206) : juce::Rectangle<int>();
     rows.clear(); for (int i = 0; i < n; ++i) rows.push_back ({ card.getX() + 560, card.getY() + (n > 4 ? 10 + i * 38 : 18 + i * 44), card.getWidth() - 580, n > 4 ? 34 : 38 });
-    auto foot = card.reduced (16).removeFromLeft (500).removeFromBottom (30); intensity.setBounds (adaptCard ? foot.getX() + 276 : foot.getX(), foot.getY() - 42, adaptCard ? 226 : 330, 30); target.setBounds (foot.getX(), foot.getY() - 42, 268, 30); if (n > 0) { applyB.setBounds (foot.removeFromLeft (120)); foot.removeFromLeft (8); } laterB.setBounds (foot.removeFromLeft (150)); foot.removeFromLeft (8); closeB.setBounds (foot.removeFromLeft (90)); cardLayer.setBounds (card);
+    auto foot = card.reduced (16).removeFromLeft (500).removeFromBottom (30); ownB.setBounds (foot.getX(), foot.getY() - 42, adaptCard ? 268 : 172, 30); starB.setBounds (foot.getX() + 178, foot.getY() - 42, 172, 30); intensity.setBounds (foot.getX() + (adaptCard ? 276 : 356), foot.getY() - 42, adaptCard ? 226 : 170, 30); if (n > 0) { applyB.setBounds (foot.removeFromLeft (120)); foot.removeFromLeft (8); } laterB.setBounds (foot.removeFromLeft (150)); foot.removeFromLeft (8); closeB.setBounds (foot.removeFromLeft (90)); cardLayer.setBounds (card);
 }
 
 void MatizView::paintCard (juce::Graphics& g)
 {
     const auto b = cardLayer.getLocalBounds().toFloat(); g.setColour (colours::panel); g.fillRoundedRectangle (b, 12); g.setColour (colours::side.withAlpha (0.7f)); g.drawRoundedRectangle (b.reduced (0.6f), 12, 1.2f);
-    g.setColour (colours::text); g.setFont (font (16, true)); g.drawText (adaptCard ? "Adaptar a esta pista" : "Hacer hueco", 16, 14, 300, 22, juce::Justification::centredLeft);
+    g.setColour (colours::text); g.setFont (font (16, true)); g.drawText (adaptCard ? tr ("Adaptar a esta pista") : tr ("Hacer hueco"), 16, 14, 300, 22, juce::Justification::centredLeft);
     g.setColour (colours::muted); g.setFont (font (14)); g.drawFittedText (adaptCard ? adaptText() : unmaskText(), 16, 42, rows.empty() ? card.getWidth() - 32 : 510, 60, juce::Justification::topLeft, 4, 1.0f);
     for (size_t i = 0; i < rows.size() && (int) i < cardCount() && i < chosen.size(); ++i)
     {
         const auto r = rows[i].translated (-card.getX(), -card.getY()); const auto q = cardBand ((int) i); g.setColour (colours::well); g.fillRoundedRectangle (r.toFloat(), 7);
         const auto box = juce::Rectangle<float> (15, 15).withCentre ({ (float) r.getX() + 16, (float) r.getCentreY() }); g.setColour (colours::side); if (chosen[i]) { g.fillRoundedRectangle (box, 4); g.setColour (colours::bg); g.setFont (font (12, true)); g.drawText (juce::String ((int) i + 1), box, juce::Justification::centred); } else g.drawRoundedRectangle (box, 4, 1.2f);
-        g.setColour (chosen[i] ? colours::text : colours::dim); g.setFont (font (13, true)); g.drawText (hzText (q.freq), r.getX() + 40, r.getY(), 90, r.getHeight(), juce::Justification::centredLeft); g.drawText (! hasGain (q.shape) ? juce::String ("corte") : (adaptCard && q.range != 0 ? "hasta " : "") + signedDb (q.range != 0 ? q.range : q.gain), r.getX() + 130, r.getY(), 110, r.getHeight(), juce::Justification::centredLeft);
-        g.setFont (font (13)); g.setColour (colours::muted); g.drawText (adaptCard ? adviceText (p.adapter.advice[i]) : "la otra pista queda tapada el " + juce::String (juce::roundToInt (p.unmasker.proposals[i].maskedBefore)) + u (" % del tiempo → ") + juce::String (juce::roundToInt (p.unmasker.proposals[i].maskedAfter)) + " %", r.withTrimmedLeft (250), juce::Justification::centredLeft);
+        g.setColour (chosen[i] ? colours::text : colours::dim); g.setFont (font (13, true)); g.drawText (hzText (q.freq), r.getX() + 40, r.getY(), 90, r.getHeight(), juce::Justification::centredLeft); g.drawText (! hasGain (q.shape) ? tr ("corte") : adaptCard && q.range != 0 ? tr ("hasta {1}", signedDb (q.range)) : signedDb (q.range != 0 ? q.range : q.gain), r.getX() + 130, r.getY(), 110, r.getHeight(), juce::Justification::centredLeft);
+        g.setFont (font (13)); g.setColour (colours::muted); g.drawText (adaptCard ? adviceText (p.adapter.advice[i]) : tr ("la otra pista queda tapada el {1} % del tiempo → {2} %", juce::roundToInt (p.unmasker.proposals[i].maskedBefore), juce::roundToInt (p.unmasker.proposals[i].maskedAfter)), r.withTrimmedLeft (250), juce::Justification::centredLeft);
     }
 }
 
@@ -711,35 +739,49 @@ void MatizView::viewMenu()
     juce::PopupMenu m, a, r; const juce::Component::SafePointer<MatizView> s (this);
     const auto opt = [&] (juce::PopupMenu& to, const juce::String& t, const char* k, float v, float def) { to.addItem (t, true, std::abs (graph.opt (k, def) - v) < 0.01f, [s, k, v] { if (s != nullptr) { s->graph.setOpt (k, v); s->graph.resized(); } }); };
     const auto flip = [&] (juce::PopupMenu& to, const juce::String& t, const char* k, float def) { const bool on2 = graph.opt (k, def) > 0.5f; to.addItem (t, true, on2, [s, k, on2] { if (s != nullptr) { s->graph.setOpt (k, on2 ? 0.0f : 1.0f); s->graph.resized(); } }); };
-    m.addSectionHeader ("Escala de la curva"); for (int d : { 3, 6, 12, 30 }) opt (m, u ("± ") + juce::String (d) + " dB", "range", (float) d, 12);
-    m.addSectionHeader ("Analizador"); flip (m, "Entrada", "showPre", 1); flip (m, "Salida", "showPost", 1); flip (m, "Cadena lateral y choques", "showSide", 1); flip (m, "Agarrar picos del espectro", "grab", 1); m.addItem ("Congelar", true, p.frozen, [s] { if (s != nullptr) s->p.frozen = ! s->p.frozen; });
-    juce::PopupMenu sp, fl, ti; for (auto& [t, v] : { std::pair<const char*, float> { "Lenta", 0.15f }, { "Media", 0.5f }, { "Rápida", 1.0f } }) sp.addItem (u (t), true, std::abs (p.speed - v) < 0.01f, [s, v = v] { if (s != nullptr) s->p.speed = v; });
-    for (int f : { 60, 90, 120 }) opt (fl, juce::String (f) + " dB", "floor", (float) f, 90); for (float t : { 0.0f, 3.0f, 4.5f, 6.0f }) opt (ti, juce::String (t, 1) + " dB/oct", "tilt", t, 4.5f); m.addSubMenu ("Velocidad", sp); m.addSubMenu ("Rango", fl); m.addSubMenu (u ("Inclinación"), ti);
-    m.addSeparator(); flip (m, "Teclado de notas (ajusta las bandas a notas)", "keys", 0); m.addItem (u ("Q analógico: la campana se estrecha al subirla"), true, p.getParam (ParamIDs::qLink) > 0.5f, [s] { if (s != nullptr) s->p.setParam (ParamIDs::qLink, s->p.getParam (ParamIDs::qLink) > 0.5f ? 0.0f : 1.0f); });
-    m.addSectionHeader (u ("Tamaño")); for (int z : { 75, 100, 125, 150 }) m.addItem (juce::String (z) + " %", [s, z] { if (s != nullptr) s->editor.setSize (MatizEditor::W * z / 100, MatizEditor::H * z / 100); });
-    m.addItem ("Llenar la pantalla", [s] { if (s == nullptr) return; if (const auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (s->getScreenBounds())) { const double k = juce::jmin (2.0, (d->userBounds.getWidth() - 20.0) / MatizEditor::W, (d->userBounds.getHeight() - 90.0) / MatizEditor::H); s->editor.setSize (juce::roundToInt (MatizEditor::W * k), juce::roundToInt (MatizEditor::H * k)); } });
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (viewB).withParentComponent (&editor));
+    m.addSectionHeader (tr ("Escala de la curva")); for (int d : { 3, 6, 12, 30 }) opt (m, u ("± ") + juce::String (d) + " dB", "range", (float) d, 12);
+    m.addSectionHeader (tr ("Analizador")); flip (m, tr ("Entrada"), "showPre", 1); flip (m, tr ("Salida"), "showPost", 1); flip (m, tr ("Cadena lateral y choques"), "showSide", 1); flip (m, tr ("Agarrar picos del espectro"), "grab", 1); m.addItem (tr ("Congelar"), true, p.frozen, [s] { if (s != nullptr) s->p.frozen = ! s->p.frozen; });
+    juce::PopupMenu sp, fl, ti; for (auto& [t, v] : { std::pair<const char*, float> { "Lenta", 0.15f }, { "Media|velocidad", 0.5f }, { "Rápida", 1.0f } }) sp.addItem (tr (t), true, std::abs (p.speed - v) < 0.01f, [s, v = v] { if (s != nullptr) s->p.speed = v; });
+    for (int f : { 60, 90, 120 }) opt (fl, juce::String (f) + " dB", "floor", (float) f, 90); for (float t : { 0.0f, 3.0f, 4.5f, 6.0f }) opt (ti, juce::String (t, 1) + " dB/oct", "tilt", t, 4.5f); m.addSubMenu (tr ("Velocidad"), sp); m.addSubMenu (tr ("Rango"), fl); m.addSubMenu (tr ("Inclinación"), ti);
+    m.addSeparator(); flip (m, tr ("Teclado de notas (ajusta las bandas a notas)"), "keys", 0); m.addItem (tr ("Q analógico: la campana se estrecha al subirla"), true, p.getParam (ParamIDs::qLink) > 0.5f, [s] { if (s != nullptr) s->p.setParam (ParamIDs::qLink, s->p.getParam (ParamIDs::qLink) > 0.5f ? 0.0f : 1.0f); });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (viewB).withParentComponent (menuParent()));
+}
+
+juce::Component* MatizView::menuParent() { return editor.percent() >= 90 ? &editor : nullptr; } // en una ventana pequeña el menú no cabría dentro
+
+void MatizView::sizeMenu()
+{
+    juce::PopupMenu m; const juce::Component::SafePointer<MatizView> s (this); const int now = editor.percent();
+    for (int z : winsize::steps) m.addItem (juce::String (z) + " %", true, now == z, [s, z] { if (s != nullptr) s->editor.setPercent (z); });
+    m.addSeparator(); m.addItem (tr ("Llenar la pantalla"), [s] { if (s != nullptr) s->editor.setPercent (winsize::fits (MatizEditor::W, MatizEditor::H, &s->editor)); });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (sizeB).withParentComponent (menuParent()));
+}
+
+void MatizView::langMenu()
+{
+    juce::PopupMenu m; for (int i = 0; i < lang::count; ++i) m.addItem (lang::nativeName (i), true, i == lang::current(), [i] { lang::choose (i); }); // la ventana se rehace en su siguiente paso
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (langB).withParentComponent (menuParent()));
 }
 
 void MatizView::trackMenu()
 {
-    juce::PopupMenu m; const juce::Component::SafePointer<MatizView> s (this); auto* e = &editor; const auto list = MatizProcessor::others (&editor.own); m.addSectionHeader (u ("Ecualizar desde aquí")); m.addItem ("Esta pista (" + editor.own.displayName() + ")", true, &p == &editor.own, [e] { e->show (&e->own); });
+    juce::PopupMenu m; const juce::Component::SafePointer<MatizView> s (this); auto* e = &editor; const auto list = MatizProcessor::others (&editor.own); m.addSectionHeader (tr ("Ecualizar desde aquí")); m.addItem (tr ("Esta pista ({1})", editor.own.displayName()), true, &p == &editor.own, [e] { e->show (&e->own); });
     for (auto* o : list) m.addItem (o->displayName(), true, &p == o, [e, o] { if (MatizProcessor::others (nullptr).contains (o)) e->show (o); });
-    if (list.isEmpty()) m.addItem ("No hay otras pistas con Matiz abiertas", false, false, [] {});
-    m.addSectionHeader (u ("Superponer su espectro")); m.addItem ("Ninguna", true, graph.compareWith == nullptr, [s] { if (s != nullptr) s->graph.compareWith = nullptr; });
+    if (list.isEmpty()) m.addItem (tr ("No hay otras pistas con Matiz abiertas"), false, false, [] {});
+    m.addSectionHeader (tr ("Superponer su espectro")); m.addItem (tr ("Ninguna"), true, graph.compareWith == nullptr, [s] { if (s != nullptr) s->graph.compareWith = nullptr; });
     for (auto* o : MatizProcessor::others (&p)) m.addItem (o->displayName(), true, graph.compareWith == o, [s, o] { if (s != nullptr && MatizProcessor::others (nullptr).contains (o)) s->graph.compareWith = o; });
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (tracks).withParentComponent (&editor));
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (tracks).withParentComponent (menuParent()));
 }
 
 void MatizView::matchMenu()
 {
     juce::PopupMenu m; const juce::Component::SafePointer<MatizView> s (this);
-    const auto go = [s] (const std::array<float, kGrid>& ref) { if (s == nullptr) return; juce::Array<int> was, made; for (int b = 0; b < kBands; ++b) if (s->p.getBand (b, fOn) > 0.5f) was.add (b); const int n = s->p.matchTo (ref, 8); if (n < 0) { s->message (u ("Reproduce esta pista unos segundos y vuelve a intentarlo.")); return; } if (n == 0) { s->message ("El tono ya es parecido: no hace falta cambiar nada."); return; } for (int b = 0; b < kBands; ++b) if (s->p.getBand (b, fOn) > 0.5f && ! was.contains (b)) made.add (b); s->graph.select (made); s->message (u ("Listo: ") + juce::String (n) + u (" bandas. Con Escala decides cuánto.")); };
-    m.addSectionHeader (u ("Acercar el tono de esta pista a…")); 
-    m.addItem ("Un archivo de audio", [s, go] { if (s == nullptr) return; s->chooser = std::make_unique<juce::FileChooser> ("Referencia", juce::File(), "*.wav;*.aif;*.aiff;*.mp3;*.m4a;*.flac;*.caf"); s->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [s, go] (const juce::FileChooser& c) { if (s == nullptr || c.getResult() == juce::File()) return; std::array<float, kGrid> r; if (MatizProcessor::averageFile (c.getResult(), r)) go (r); else s->message ("No se ha podido leer ese archivo."); }); });
-    m.addItem ("La cadena lateral", p.sidechainOn() && p.side.seconds > 2, false, [s, go] { if (s != nullptr) go (MatizProcessor::average (s->p.side)); });
-    for (auto* o : MatizProcessor::others (&p)) m.addItem ("Pista: " + o->displayName(), o->post.seconds > 2, false, [o, go] { if (MatizProcessor::others (nullptr).contains (o)) go (MatizProcessor::average (o->post)); });
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (matchB).withParentComponent (&editor));
+    const auto go = [s] (const std::array<float, kGrid>& ref) { if (s == nullptr) return; juce::Array<int> was, made; for (int b = 0; b < kBands; ++b) if (s->p.getBand (b, fOn) > 0.5f) was.add (b); const int n = s->p.matchTo (ref, 8); if (n < 0) { s->message (tr ("Reproduce esta pista unos segundos y vuelve a intentarlo.")); return; } if (n == 0) { s->message (tr ("El tono ya es parecido: no hace falta cambiar nada.")); return; } for (int b = 0; b < kBands; ++b) if (s->p.getBand (b, fOn) > 0.5f && ! was.contains (b)) made.add (b); s->graph.select (made); s->message (tr ("Listo: {1} bandas. Con Escala decides cuánto.", n)); };
+    m.addSectionHeader (tr ("Acercar el tono de esta pista a…")); 
+    m.addItem (tr ("Un archivo de audio"), [s, go] { if (s == nullptr) return; s->chooser = std::make_unique<juce::FileChooser> (tr ("Referencia"), juce::File(), "*.wav;*.aif;*.aiff;*.mp3;*.m4a;*.flac;*.caf"); s->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [s, go] (const juce::FileChooser& c) { if (s == nullptr || c.getResult() == juce::File()) return; std::array<float, kGrid> r; if (MatizProcessor::averageFile (c.getResult(), r)) go (r); else s->message (tr ("No se ha podido leer ese archivo.")); }); });
+    m.addItem (tr ("La cadena lateral"), p.sidechainOn() && p.side.seconds > 2, false, [s, go] { if (s != nullptr) go (MatizProcessor::average (s->p.side)); });
+    for (auto* o : MatizProcessor::others (&p)) m.addItem (tr ("Pista: {1}", o->displayName()), o->post.seconds > 2, false, [o, go] { if (MatizProcessor::others (nullptr).contains (o)) go (MatizProcessor::average (o->post)); });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (matchB).withParentComponent (menuParent()));
 }
 
 void MatizView::rebuildPresets()
@@ -749,24 +791,24 @@ void MatizView::rebuildPresets()
         juce::StringArray groups; for (int i = 1; i < p.getNumPrograms(); ++i) groups.addIfNotAlreadyThere (p.getProgramGroup (i));
         for (auto& name : groups) { juce::PopupMenu sub; for (int i = 1; i < p.getNumPrograms(); ++i) if (p.getProgramGroup (i) == name) sub.addItem (i + 1, p.getProgramName (i)); presets.getRootMenu()->addSubMenu (name, sub); }
     }
-    userFiles = MatizProcessor::getUserPresets(); if (! userFiles.isEmpty()) { presets.addSeparator(); presets.addSectionHeading ("Mis presets"); for (int i = 0; i < userFiles.size(); ++i) presets.addItem (userFiles[i].getFileNameWithoutExtension(), userBase + i); }
-    presets.addSeparator(); presets.addItem (u ("Guardar ajustes actuales…"), saveId); if (juce::isPositiveAndBelow (userSelected, userFiles.size())) presets.addItem (u ("Mover a la papelera «") + userFiles[userSelected].getFileNameWithoutExtension() + u ("»"), deleteId);
+    userFiles = MatizProcessor::getUserPresets(); if (! userFiles.isEmpty()) { presets.addSeparator(); presets.addSectionHeading (tr ("Mis presets")); for (int i = 0; i < userFiles.size(); ++i) presets.addItem (userFiles[i].getFileNameWithoutExtension(), userBase + i); }
+    presets.addSeparator(); presets.addItem (tr ("Guardar ajustes actuales…"), saveId); if (juce::isPositiveAndBelow (userSelected, userFiles.size())) presets.addItem (tr ("Mover a la papelera «{1}»", userFiles[userSelected].getFileNameWithoutExtension()), deleteId);
 }
 void MatizView::presetChosen (int id)
 {
     if (id <= 0) return; if (id <= p.getNumPrograms())
     {
-        p.setCurrentProgram (id - 1); const int n = p.fitThresholds();
-        if (n > 0) message (u ("Preset ajustado a lo que suena en esta pista.")); else if (n < 0) message (u ("Reproduce unos segundos y vuelve a elegirlo: lo ajustaré a esta pista."));
+        p.setCurrentProgram (id - 1); const int n = p.fitThresholds(); const auto tip = p.getProgramTip (id - 1);
+        if (n >= 0 && tip.isNotEmpty()) message (tip); else if (n > 0) message (tr ("Preset ajustado a lo que suena en esta pista.")); else if (n < 0) message (tr ("Reproduce unos segundos y vuelve a elegirlo: lo ajustaré a esta pista."));
         return;
     }
     if (id >= userBase && id < userBase + userFiles.size()) { userSelected = id - userBase; graph.select ({}); p.loadUserPreset (userFiles[userSelected]); rebuildPresets(); presets.setSelectedId (id, juce::dontSendNotification); return; }
     if (id == deleteId && juce::isPositiveAndBelow (userSelected, userFiles.size())) { userFiles[userSelected].moveToTrash(); userSelected = -1; }
-    rebuildPresets(); if (userSelected >= 0) presets.setSelectedId (userBase + userSelected, juce::dontSendNotification); else presets.setText ("Presets", juce::dontSendNotification); if (id == saveId) askPresetName();
+    rebuildPresets(); if (userSelected >= 0) presets.setSelectedId (userBase + userSelected, juce::dontSendNotification); else presets.setText (tr ("Presets"), juce::dontSendNotification); if (id == saveId) askPresetName();
 }
 void MatizView::askPresetName()
 {
-    auto* w = new juce::AlertWindow ("Guardar preset", "Nombre:", juce::MessageBoxIconType::NoIcon, &editor); w->setLookAndFeel (&getLookAndFeel()); w->addTextEditor ("name", {}, {}); w->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey)); w->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    auto* w = new juce::AlertWindow (tr ("Guardar preset"), tr ("Nombre:"), juce::MessageBoxIconType::NoIcon, &editor); w->setLookAndFeel (&getLookAndFeel()); w->addTextEditor ("name", {}, {}); w->addButton (tr ("Guardar"), 1, juce::KeyPress (juce::KeyPress::returnKey)); w->addButton (tr ("Cancelar"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
     juce::Component::SafePointer<MatizView> s (this);
     w->enterModalState (true, juce::ModalCallbackFunction::create ([s, w] (int r)
     {
@@ -780,12 +822,31 @@ void MatizView::askPresetName()
 MatizEditor::MatizEditor (MatizProcessor& proc) : AudioProcessorEditor (&proc), own (proc)
 {
     setLookAndFeel (&lnf); view = std::make_unique<MatizView> (own, *this); addAndMakeVisible (*view); MatizProcessor::watchers().add (this);
-    setResizable (true, true); getConstrainer()->setFixedAspectRatio ((double) W / H); setResizeLimits (W * 6 / 10, H * 6 / 10, W * 2, H * 2);
-    if (own.viewW >= W * 6 / 10) setSize (own.viewW, own.viewH); else setSize (W, H);
+    setResizable (true, true); getConstrainer()->setFixedAspectRatio ((double) W / H); setResizeLimits (W * winsize::lowest / 100, H * winsize::lowest / 100, W * winsize::highest / 100, H * winsize::highest / 100);
+    const auto s = winsize::initial (W, H, own.viewSet ? own.viewW : 0, "Matiz"); setSize (s.x, s.y); openedW = getWidth(); ready = true;
     startTimerHz (30);
 }
-MatizEditor::~MatizEditor() { stopTimer(); MatizProcessor::watchers().remove (this); view.reset(); setLookAndFeel (nullptr); }
-void MatizEditor::resized() { own.viewW = getWidth(); own.viewH = getHeight(); if (view != nullptr) { view->setBounds (0, 0, W, H); view->setTransform (juce::AffineTransform::scale ((float) getWidth() / W, (float) getHeight() / H)); } }
+MatizEditor::~MatizEditor()
+{
+    if (getWidth() != openedW) winsize::remember ("Matiz", percent()); // también si se cambió arrastrando la esquina
+    stopTimer(); MatizProcessor::watchers().remove (this); view.reset(); setLookAndFeel (nullptr);
+}
+void MatizEditor::setPercent (int wanted)
+{
+    const int top = winsize::fits (W, H, this), p = juce::jmin (wanted, top); const auto s = winsize::at (W, H, p); setSize (s.x, s.y); winsize::remember ("Matiz", p);
+    if (wanted > top) view->message (tr ("En esta pantalla cabe hasta el {1} %", top));
+}
+void MatizEditor::resized()
+{
+    if (ready) { own.viewW = getWidth(); own.viewH = getHeight(); own.viewSet = true; }
+    if (view != nullptr) { view->setBounds (0, 0, W, H); view->setTransform (juce::AffineTransform::scale ((float) getWidth() / W, (float) getHeight() / H)); }
+}
+void MatizEditor::timerCallback()
+{
+    if (view == nullptr) return;
+    if (shownLang != lang::current()) { shownLang = lang::current(); showNow (&view->p); } // elegido aquí o en otra ventana
+    view->tick();
+}
 void MatizEditor::show (MatizProcessor* target)
 {
     juce::Component::SafePointer<MatizEditor> s (this);

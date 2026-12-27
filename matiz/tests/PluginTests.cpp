@@ -37,7 +37,8 @@ static void shot (MatizEditor& e, const juce::String& dir, const char* name)
 
 int main (int argc, char** argv)
 {
-    juce::ScopedJuceInitialiser_GUI init; const auto in = source (argc > 1 ? juce::String (argv[1]) : juce::String()); const juce::String dir = argc > 2 ? argv[2] : "";
+    juce::ScopedJuceInitialiser_GUI init; prefs::folder() = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("MatizPruebas" + juce::String (juce::Random::getSystemRandom().nextInt (1 << 30))); lang::choose (lang::es, false); // sin tocar las preferencias del usuario
+    const auto in = source (argc > 1 ? juce::String (argv[1]) : juce::String()); const juce::String dir = argc > 2 ? argv[2] : "";
     const auto make = [] { return std::unique_ptr<MatizProcessor> (dynamic_cast<MatizProcessor*> (createPluginFilter())); };
     check (std::abs (parseHz ("2k") - 2000) + std::abs (parseHz ("1,5k") - 1500) + std::abs (parseHz ("A3") - 440) + std::abs (parseHz ("a4") - 880) + std::abs (parseHz ("440") - 440) < 0.01 && std::abs (parseHz ("C#2+13") - 138.59 * std::exp2 (13 / 1200.0)) < 0.1, "frecuencias escritas a mano", parseHz ("C#2+13"));
 
@@ -62,7 +63,7 @@ int main (int argc, char** argv)
     }
 
     { // Todos los presets, ajustados a la pista: las bandas dinámicas trabajan, pero no siempre
-        auto a = make(); check (a->getNumPrograms() == 48 && a->getProgramName (13) == "Mezcla: graves en el centro", "presets de fábrica; los de 1.0 conservan su número", a->getNumPrograms()); render (*a, in, 512, false, nullptr, true); double lo = 1, hi = 0; int silent = 0, loud = 0;
+        auto a = make(); check (a->getNumPrograms() == 68 && a->getProgramName (13) == "Mezcla: graves en el centro", "presets de fábrica; los de 1.0 conservan su número", a->getNumPrograms()); render (*a, in, 512, false, nullptr, true); double lo = 1, hi = 0; int silent = 0, loud = 0;
         for (int i = 1; i < a->getNumPrograms(); ++i)
         {
             a->setCurrentProgram (i); const int fit = a->fitThresholds(); check (fit >= 0 && a->getProgramGroup (i).isNotEmpty(), a->getProgramName (i).toRawUTF8(), fit); juce::MidiBuffer m; double acc[kBands] {}, top = 0; int n = 0; a->reset();
@@ -76,9 +77,33 @@ int main (int argc, char** argv)
     { // Adaptar: propone, no toca nada hasta aplicar, y no vuelve a proponer lo mismo
         auto a = make(); std::unique_ptr<MatizEditor> e (dynamic_cast<MatizEditor*> (a->createEditor())); a->adapt (false); check (a->adapter.getState() == Adapter::State::listening, "adaptar: espera a oír la pista"); const auto out = render (*a, in, 512, false, nullptr, true); double d = 0; for (int i = 0; i < in.getNumSamples(); ++i) d = juce::jmax (d, (double) std::abs (out.getSample (0, i) - in.getSample (0, i)));
         check (a->adapter.getState() == Adapter::State::ready, "adaptar: propuestas", (double) a->adapter.advice.size()); check (d == 0, "   ...sin tocar el sonido hasta aplicar", d);
-        for (auto* b : e->view->getChildren()) if (auto* t = dynamic_cast<juce::TextButton*> (b); t != nullptr && t->getButtonText() == "Adaptar") t->onClick(); shot (*e, dir, "adaptar"); a->adapter.target = Adapter::Target::voice; a->adapter.analyse(); shot (*e, dir, "adaptar-voz");
+        for (auto* b : e->view->getChildren()) if (auto* t = dynamic_cast<juce::TextButton*> (b); t != nullptr && t->getButtonText() == "Adaptar") t->onClick(); shot (*e, dir, "adaptar"); a->setKind (false, findInstrument ("voice")); a->adapter.analyse(); shot (*e, dir, "adaptar-voz");
         const int n = (int) a->adapter.advice.size(); for (auto* b : e->view->getChildren()) if (auto* t = dynamic_cast<juce::TextButton*> (b); t != nullptr && t->getButtonText() == "Aplicar") t->onClick(); int on = 0; for (int b = 0; b < kBands; ++b) on += a->getBand (b, fOn) > 0.5f; check (on == n && n > 0, "   aplicar añade justo esas bandas", on); shot (*e, dir, "adaptada");
-        a->tick(); const auto had = a->currentSettings().bands; a->adapt (false); int again = 0; for (auto& q : a->adapter.advice) for (auto& x : had) if (x.on && x.shape == q.band.shape && std::abs (std::log2 (x.freq / q.band.freq)) < 0.5) ++again; check (again == 0, "   al repetir no propone otra vez lo mismo", again); a->adapter.stop(); a->undo(); on = 0; for (int b = 0; b < kBands; ++b) on += a->getBand (b, fOn) > 0.5f; check (on == 0, "   un solo Deshacer lo quita todo", on);
+        a->tick(); const auto had = a->currentSettings().bands; a->adapt (false); int again = 0; for (auto& q : a->adapter.advice) for (auto& x : had) if (x.on && x.shape == q.band.shape && std::abs (std::log2 (x.freq / q.band.freq)) < 0.5) ++again; check (again == 0, "   al repetir no propone otra vez lo mismo", again); a->adapter.stop();
+        { // Restablecer quita lo de Adaptar y nada más, también tras guardar y reabrir; Deshacer lo devuelve
+            Band mine; mine.on = true; mine.freq = 777; mine.gain = 3; const int k = a->addBand (mine); a->tick(); juce::MemoryBlock st; a->getStateInformation (st); auto c = make(); c->setStateInformation (st.getData(), (int) st.getSize()); check (c->canResetAdvice() && c->adapter.kind == findInstrument ("voice"), "restablecer: el proyecto recuerda qué puso Adaptar y el instrumento");
+            for (auto* q : { a.get(), c.get() }) { const int gone = q->resetAdvice(); q->tick(); int left = 0; for (int b = 0; b < kBands; ++b) left += q->getBand (b, fOn) > 0.5f; check (gone == n && left == 1 && q->getBand (k, fHz) == a->getBand (k, fHz) && ! q->canResetAdvice(), "   quita solo esas bandas y respeta las del usuario", gone); }
+            a->undo(); check (a->canResetAdvice(), "   y Deshacer las devuelve"); a->undo();
+        }
+        a->undo(); on = 0; for (int b = 0; b < kBands; ++b) on += a->getBand (b, fOn) > 0.5f; check (on == 0, "   un solo Deshacer lo quita todo", on);
+    }
+
+    { // Tamaños e idiomas: todo traducido, y los textos caben
+        auto a = make(); a->setCurrentProgram (18); std::unique_ptr<MatizEditor> e (dynamic_cast<MatizEditor*> (a->createEditor())); int bad = 0;
+        for (int z : winsize::steps) { const auto s = winsize::at (MatizEditor::W, MatizEditor::H, z); e->setSize (s.x, s.y); if (e->percent() != z || std::abs (e->view->getBoundsInParent().getWidth() - s.x) > 1) ++bad; if (z == 50 || z == 200) shot (*e, dir, z == 50 ? "tamano-50" : "tamano-200"); } check (bad == 0, "tamaños de 50 a 200 %: la ventana y su contenido", bad);
+        { juce::MemoryBlock st; a->getStateInformation (st); auto c = make(); c->setStateInformation (st.getData(), (int) st.getSize()); check (c->viewSet && c->viewW == e->getWidth(), "   el proyecto recuerda su tamaño", c->viewW); }
+        const auto s = winsize::at (MatizEditor::W, MatizEditor::H, 100); e->setSize (s.x, s.y); a->setKind (false, findInstrument ("acoustic")); a->setKind (true, findInstrument ("voice"));
+        for (int l = 0; l < lang::count; ++l)
+        {
+            lang::choose (l, false); const juce::String code (lang::info (l).code); juce::String tight; const auto look = [&] (const char* where) { for (int i = 0; i < 3; ++i) e->refresh(); for (auto* c : e->view->getChildren()) if (auto* t = dynamic_cast<juce::TextButton*> (c); t != nullptr && t->isVisible()) { const float w = juce::GlyphArrangement::getStringWidth (juce::FontOptions (13.0f, juce::Font::bold), t->getButtonText()); if (w * 0.7f > (float) t->getWidth() - 12) tight << where << ":" << t->getButtonText() << " "; } };
+            a->setBand (1, fExt, 1); look ("vacio"); shot (*e, dir, ("idioma-" + code).toRawUTF8()); e->view->graph.select ({ 1 }); look ("banda"); shot (*e, dir, ("idioma-" + code + "-banda").toRawUTF8()); e->view->graph.select ({});
+            const auto press = [&] (const juce::String& t) { for (auto* c : e->view->getChildren()) if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText() == t) { b->onClick(); return; } }; press (tr ("Hacer hueco")); look ("hueco"); shot (*e, dir, ("idioma-" + code + "-hueco").toRawUTF8()); press (tr ("Hacer hueco"));
+            for (int i = 0; i < a->getNumPrograms(); ++i) { a->getProgramName (i); a->getProgramGroup (i); a->getProgramTip (i); } for (const auto& k : instruments()) { tr (k.name); if (*k.group) tr (k.group); } auto fresh = make(); int blank = 0; for (auto* q : fresh->getParameters()) if (q->getName (64).isEmpty()) ++blank;
+            check (blank == 0 && tight.isEmpty(), ("idioma " + code + ": nombres y botones que caben " + tight).toRawUTF8(), l);
+        }
+        juce::String gaps; for (auto& m : lang::missing()) gaps << "[" << juce::String::fromUTF8 (m.c_str()) << "] "; check (gaps.isEmpty(), ("ningún texto sin traducir " + gaps).toRawUTF8());
+        for (const auto& r : lang::texts) for (int l = 0; l < lang::count; ++l) if (r.text[l] == nullptr || *r.text[l] == 0) { check (false, r.text[0], l); break; }
+        lang::choose (lang::de); check (prefs::get ("idioma") == "de", "el idioma elegido queda guardado"); lang::choose (lang::es); winsize::remember ("Matiz", 150); check (winsize::preferred ("Matiz") == 150 && prefs::get ("idioma") == "es", "   y el tamaño también"); prefs::folder().deleteRecursively();
     }
 
     { // Ratón sobre la gráfica: crear, arrastrar, varias a la vez, agarrar un pico, dibujar

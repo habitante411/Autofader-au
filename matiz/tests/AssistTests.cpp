@@ -90,5 +90,25 @@ int main (int argc, char** argv)
         { Adapter a; run ({}, a, 0.12); check (! a.advice.empty() && a.advice.front().why == Advice::Why::rumble && a.advice.front().band.freq > 31 && a.advice.front().band.freq < 110, "adaptar: zumbido grave por debajo: propone cortar ahí (Hz)", a.advice.empty() ? 0 : a.advice.front().band.freq); }
         { Adapter a; a.prepare (SR); const Buf z ((size_t) n); a.push (z.data(), n); a.ask(); check (a.getState() == Adapter::State::listening && a.heard() == 0, "adaptar: el silencio no cuenta", a.heard()); }
     }
+    { // Instrumentos: un sonido que ya tiene el balance de su tipo no se toca, y el corte nunca se come el cuerpo
+        for (const auto& kind : instruments())
+        {
+            Buf x ((size_t) n); std::mt19937 r (5); std::normal_distribution<float> d (0, 0.1f); Adapter ad; ad.kind = &kind; ad.prepare (SR); const double base = 1000;
+            RealFft f (4096); std::vector<float> in (4096), re (2049), im (2049); std::vector<double> gain (2049); for (int k = 1; k <= 2048; ++k) { const double hz = k * SR / 4096; gain[(size_t) k] = std::pow (10, (ad.reference (hz) - ad.reference (base)) / 20) * std::sqrt (base / hz); }
+            for (int p = 0; p + 4096 <= n; p += 2048) // ruido con esa forma, por trozos solapados
+            {
+                for (auto& v : in) v = d (r); f.forward (in.data(), re.data(), im.data()); for (size_t k = 0; k <= 2048; ++k) { re[k] *= (float) gain[k]; im[k] *= (float) gain[k]; } f.inverse (re.data(), im.data(), in.data());
+                for (int i = 0; i < 4096; ++i) x[(size_t) (p + i)] += in[(size_t) i] * (float) (std::sin (kPi * (i + 0.5) / 4096));
+            }
+            setRms (x, -20); ad.push (x.data(), n); ad.ask(); double worst = 0, cut = 0; for (auto& q : ad.advice) if (q.why == Advice::Why::rumble) cut = q.band.freq; else worst = std::max (worst, (double) std::abs (q.band.gain + q.band.range));
+            char t[120]; std::snprintf (t, 120, "adaptar como %s: con su propio balance no corrige (dB)", kind.code); check (worst < 1.6 && cut <= kind.cutTop, t, worst);
+        }
+        check (findInstrument ("voice") != nullptr && findInstrument ("no") == nullptr, "instrumentos por código", (double) instruments().size());
+    }
+    { // Hacer hueco sabiendo qué es cada una: se cede más donde se entiende la voz y menos en el cuerpo de la guitarra
+        auto g2 = gt, v2 = voices.back().second; setRms (g2, -20); setRms (v2, -24); const auto sum = [] (const Unmasker& u, double lo, double hi) { double s = 0; for (auto& p : u.proposals) if (p.freq >= lo && p.freq < hi) s -= p.range; return s; };
+        Unmasker plain, known; known.own = findInstrument ("acoustic"); known.star = findInstrument ("voice"); listen (plain, g2, v2); listen (known, g2, v2); check (known.getState() == Unmasker::State::ready && sum (known, 0, 900) <= sum (plain, 0, 900) + 0.01, "hacer hueco: guitarra y voz: cede menos en su cuerpo (dB)", sum (known, 0, 900) - sum (plain, 0, 900));
+        check (sum (known, 1000, 5200) >= sum (plain, 1000, 5200) - 0.01, "   ...y no menos donde se entiende la voz", sum (known, 1000, 5200) - sum (plain, 1000, 5200));
+    }
     std::printf ("%d fallos\n", failures); return failures ? 1 : 0;
 }
