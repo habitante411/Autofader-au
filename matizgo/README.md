@@ -6,6 +6,7 @@ EQ para quien graba voz y guitarra en casa (AU para Logic Pro). Se parte de lo q
 - **«No lo sé, escúchala tú»**: enciende como mucho tres cosas, solo las que se miden con claridad.
 - **Antes / Después a la misma sonoridad** (BS.1770) y «Solo lo que cambia». Es solo para escuchar: no entra en el bounce ni se guarda.
 - **Siete zonas con nombre** (Graves a Aire): volumen, encendido, Solo y Mute. También se suben o bajan arrastrando en el espectro. Se suman a las correcciones. Solo y Mute son para escuchar: no se guardan ni entran en un bounce offline.
+- **El micro elegido** (tipo y patrón) ajusta hasta un 30 % algunas correcciones y sus consejos, y la explicación dice por qué. Es criterio, no una medida. Sin micro elegido no cambia nada.
 - Si no mide nada raro, lo dice. Sin latencia.
 
 `Source/dsp/Diagnose.h` es el diagnóstico: compara la voz con el espectro medio del habla (Byrne y otros, 1994) y un instrumento con su propia caída. El motor y lo común (idiomas, tamaño, micros) se usan desde `../matiz/Source`, sin copiarlos.

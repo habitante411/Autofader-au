@@ -5,7 +5,7 @@
 #include "dsp/Diagnose.h"
 #include "dsp/LevelMatch.h"
 #include "dsp/Zones.h"
-#include "shared/MicTypes.h" // de Matiz
+#include "MicEffect.h"
 
 namespace go
 {
@@ -75,7 +75,10 @@ public:
     std::array<bool, kZones> audible() const;
     bool partial() const { for (bool a : audible()) if (! a) return true; return false; }
     void hearAll() { for (int z = 0; z < kZones; ++z) solo[(size_t) z] = mute[(size_t) z] = false; }
-    juce::String mic; // tipo de micro y patrón: solo cambia los consejos
+    juce::String mic; // tipo de micro y patrón
+    void setMic (const juce::String& code) { mic = code; micShapes = true; weigh(); } // elegido en la ventana: adapta consejos y correcciones
+    MicEffect effectOf (int p) const; // lo que cambia por el micro, si cambia algo
+    float shareOf (int p) const;      // qué parte de la corrección suena
     bool isVoice() const { return state.getRawParameterValue ("source")->load() < 0.5f; }
 
     enum class Monitor { after, before, change }; // solo para escuchar: nunca entra en el bounce ni se guarda
@@ -89,7 +92,8 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void timerCallback() override;
-    void refit (bool onlyPending);
+    void refit (bool onlyPending); void weigh();
+    bool micShapes = false; std::array<std::atomic<float>, kProblems> micWeight; // falso en lo guardado antes de la 1.3 y en los presets, que ya cuentan con su micro
     matiz::Settings settingsFrom (const std::array<Fix, kProblems>&) const;
     void spectrum (std::array<float, kPoints>&, const std::vector<float>& ring, double seconds);
 

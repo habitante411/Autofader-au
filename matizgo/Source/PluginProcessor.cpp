@@ -65,7 +65,7 @@ Processor::Processor()
 {
     for (int p = 0; p < kProblems; ++p) { amounts[(size_t) p] = state.getRawParameterValue (amountId (p)); fixes[(size_t) p] = Diagnosis::general ((Problem) p); }
     for (int z = 0; z < kZones; ++z) { zoneGains[(size_t) z] = state.getRawParameterValue (zoneId (z)); zoneOns[(size_t) z] = state.getRawParameterValue (zoneOnId (z)); }
-    live = fixes; output = state.getRawParameterValue ("output"); bypass = state.getRawParameterValue ("bypass");
+    weigh(); live = fixes; output = state.getRawParameterValue ("output"); bypass = state.getRawParameterValue ("bypass");
     before.fill (-120); after = before; fifoData.assign ((size_t) (2 << 16), 0);
     startTimerHz (30);
 }
@@ -103,7 +103,7 @@ void Processor::setCurrentProgram (int i)
     if (presets[i].pattern != nullptr) mic = micCode ({ presets[i].name, presets[i].pattern, "", {} });
     program = i; searching = nothing = false; setParam ("source", presets[i].voice ? 0.0f : 1.0f);
     { const juce::SpinLock::ScopedLockType l (fixLock); for (int p = 0; p < kProblems; ++p) fixes[(size_t) p] = Diagnosis::general ((Problem) p); }
-    for (int p = 0; p < kProblems; ++p) { setParam (amountId (p), presets[i].amount[(size_t) p]); pending[(size_t) p] = presets[i].amount[(size_t) p] > 0; }
+    micShapes = false; weigh(); for (int p = 0; p < kProblems; ++p) { setParam (amountId (p), presets[i].amount[(size_t) p]); pending[(size_t) p] = presets[i].amount[(size_t) p] > 0; }
     for (int z = 0; z < kZones; ++z) { setParam (zoneId (z), 0); setParam (zoneOnId (z), 1); }
     if (diagnosis.ready()) refit (true);
 }
@@ -148,6 +148,7 @@ void Processor::refit (bool onlyPending)
 }
 
 //============================================================================== De correcciones a bandas
+static bool trusts (const Fix& f) { return f.level == Fix::Level::general || f.level == Fix::Level::slight || f.level == Fix::Level::clear; } // donde no se mide nada raro, el micro no añade nada
 constexpr int kFirstZone = matiz::kBands - kZones; // la primera coincide con la segunda banda de «Suena fina», que no la usa
 static_assert (kFirstZone >= Processor::slotOf (thin, 1));
 matiz::Settings Processor::settingsFrom (const std::array<Fix, kProblems>& all) const
@@ -155,7 +156,7 @@ matiz::Settings Processor::settingsFrom (const std::array<Fix, kProblems>& all) 
     matiz::Settings s; std::array<float, kProblems> amount; for (int p = 0; p < kProblems; ++p) amount[(size_t) p] = getAmount (p);
     for (int p = 0; p < kProblems; ++p)
     {
-        const float a = amount[(size_t) p] * 0.01f * Diagnosis::overlap (all, (Problem) p, amount);
+        const float a = amount[(size_t) p] * 0.01f * Diagnosis::overlap (all, (Problem) p, amount) * (trusts (all[(size_t) p]) ? micWeight[(size_t) p].load() : 1.0f);
         for (int b = 0; b < 2; ++b)
         {
             auto x = all[(size_t) p].bands[(size_t) b]; if (! x.on) continue; x.on = amount[(size_t) p] > 0.01f;
@@ -166,6 +167,12 @@ matiz::Settings Processor::settingsFrom (const std::array<Fix, kProblems>& all) 
     }
     for (int z = 0; z < kZones; ++z) s.bands[(size_t) (kFirstZone + z)] = zoneNow (z);
     s.output = output->load(); s.bypass = bypass->load() > 0.5f; return s;
+}
+void Processor::weigh() { const auto* m = micShapes ? findMic (mic) : nullptr; for (int p = 0; p < kProblems; ++p) micWeight[(size_t) p] = m == nullptr ? 1.0f : micEffect (*m, (Problem) p).weight; }
+MicEffect Processor::effectOf (int p) const { const auto* m = micShapes ? findMic (mic) : nullptr; return m != nullptr && trusts (getFix (p)) ? micEffect (*m, (Problem) p) : MicEffect(); }
+float Processor::shareOf (int p) const
+{
+    std::array<Fix, kProblems> now; { const juce::SpinLock::ScopedLockType l (fixLock); now = fixes; } std::array<float, kProblems> amount; for (int i = 0; i < kProblems; ++i) amount[(size_t) i] = getAmount (i); return Diagnosis::overlap (now, (Problem) p, amount) * effectOf (p).weight;
 }
 std::vector<Band> Processor::activeBands() const
 {
@@ -267,7 +274,7 @@ void Processor::spectrum (std::array<float, kPoints>& out, const std::vector<flo
 void Processor::getStateInformation (juce::MemoryBlock& dest)
 {
     auto xml = state.copyState().createXml(); if (xml == nullptr) return;
-    xml->setAttribute ("viewW", viewW); xml->setAttribute ("mic", mic); xml->setAttribute ("program", program);
+    xml->setAttribute ("viewW", viewW); xml->setAttribute ("mic", mic); xml->setAttribute ("micShapes", micShapes); xml->setAttribute ("program", program);
     for (int p = 0; p < kProblems; ++p)
     {
         const auto f = getFix (p); auto* e = xml->createNewChildElement ("Correccion"); e->setAttribute ("n", p); e->setAttribute ("level", (int) f.level); e->setAttribute ("hz", f.hz); e->setAttribute ("db", f.db); e->setAttribute ("percent", f.percent); e->setAttribute ("pending", pending[(size_t) p]);
@@ -279,7 +286,7 @@ void Processor::getStateInformation (juce::MemoryBlock& dest)
 void Processor::setStateInformation (const void* data, int size)
 {
     auto xml = getXmlFromBinary (data, size); if (xml == nullptr || ! xml->hasTagName (state.state.getType())) return;
-    viewW = xml->getIntAttribute ("viewW"); mic = xml->getStringAttribute ("mic"); program = juce::jlimit (0, getNumPrograms() - 1, xml->getIntAttribute ("program")); searching = nothing = false;
+    viewW = xml->getIntAttribute ("viewW"); mic = xml->getStringAttribute ("mic"); micShapes = xml->getBoolAttribute ("micShapes"); weigh(); program = juce::jlimit (0, getNumPrograms() - 1, xml->getIntAttribute ("program")); searching = nothing = false;
     std::array<Fix, kProblems> read; for (int p = 0; p < kProblems; ++p) read[(size_t) p] = Diagnosis::general ((Problem) p); pending.fill (false);
     for (auto* e = xml->getChildByName ("Correccion"); e != nullptr;)
     {
@@ -291,7 +298,7 @@ void Processor::setStateInformation (const void* data, int size)
         }
         xml->removeChildElement (e, true); e = next;
     }
-    for (auto* a : { "viewW", "mic", "program" }) xml->removeAttribute (a);
+    for (auto* a : { "viewW", "mic", "micShapes", "program" }) xml->removeAttribute (a);
     { const juce::SpinLock::ScopedLockType l (fixLock); fixes = read; }
     state.replaceState (juce::ValueTree::fromXml (*xml));
 }

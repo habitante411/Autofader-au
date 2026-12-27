@@ -221,7 +221,7 @@ Content::Content (Processor& proc) : p (proc), source ({ tr ("Voz"), tr ("Instru
     graph.onPick = [this] (int k) { select (k); };
     preset.chevron = mic.chevron = true; preset.fill = pillStrong; preset.text = juce::Colours::white; preset.onClick = [this] { showPresets(); }; mic.onClick = [this] { showMics(); }; language.onClick = [this] { showLanguages(); }; size.onClick = [this] { showSizes(); };
     previous.onClick = [this] { choosePreset (juce::jmax (0, p.getCurrentProgram() - 1)); }; next.onClick = [this] { choosePreset (juce::jmin (p.getNumPrograms() - 1, p.getCurrentProgram() + 1)); };
-    const auto name = [] (juce::Button& b, const juce::String& t) { b.setTooltip (t); b.setTitle (t); }; name (previous, tr ("Preset anterior")); name (next, tr ("Preset siguiente")); name (language, tr ("Idioma")); name (size, tr ("Tamaño de la ventana")); name (mic, tr ("Adapta los consejos a tu micro. No cambia el sonido.")); name (power, tr ("Enciende o apaga Matiz Go"));
+    const auto name = [] (juce::Button& b, const juce::String& t) { b.setTooltip (t); b.setTitle (t); }; name (previous, tr ("Preset anterior")); name (next, tr ("Preset siguiente")); name (language, tr ("Idioma")); name (size, tr ("Tamaño de la ventana")); name (mic, tr ("Adapta las correcciones y los consejos a tu micro.")); name (power, tr ("Enciende o apaga Matiz Go"));
     power.onClick = [this] { p.setParam ("bypass", p.getState().getRawParameterValue ("bypass")->load() > 0.5f ? 0.0f : 1.0f); refresh(); };
     source.onPick = [this] (int i) { p.setSource (i == 0); if (i == 1 && selected >= 0 && ! shownFor (selected, false)) selected = -1; resized(); refresh(); };
     findOut.onClick = [this] { selected = -1; p.findOut(); refresh(); };
@@ -271,11 +271,11 @@ void Content::refresh()
     }
     if (selected >= 0) remove.setEnabled (p.getAmount (selected) > 0);
     const bool omni = m != nullptr && juce::String (m->pattern).startsWith ("omni");
-    card.set (selected, selected < 0 ? Story() : explain ((Problem) selected, p.getFix (selected), p.getAmount (selected), p.isPending (selected) && p.getAmount (selected) > 0, v, omni), p.isSearching() ? tr ("Dale al play para que la oiga") : p.foundNothing() ? tr ("No encuentro ningún problema claro. Si algo te molesta, tócalo tú.") : tr ("Toca lo que notes y te explico qué pasa y cómo lo arreglo."), m == nullptr ? juce::String() : micName (*m) + ". " + (micNote (*m) + " " + tr ("Adapta los consejos a tu micro. No cambia el sonido.")).trim());
+    card.set (selected, selected < 0 ? Story() : explain ((Problem) selected, p.getFix (selected), p.getAmount (selected), p.isPending (selected) && p.getAmount (selected) > 0, v, omni, p.shareOf (selected), p.effectOf (selected).why), p.isSearching() ? tr ("Dale al play para que la oiga") : p.foundNothing() ? tr ("No encuentro ningún problema claro. Si algo te molesta, tócalo tú.") : tr ("Toca lo que notes y te explico qué pasa y cómo lo arreglo."), m == nullptr ? juce::String() : micName (*m) + ". " + (micNote (*m) + " " + tr ("Adapta las correcciones y los consejos a tu micro.")).trim());
     for (auto& z : strip) z->update(); const bool partial = p.partial(); if (hearAll.isVisible() != partial) { hearAll.setVisible (partial); drawn = -1e30; }
     graph.selected = selected;
     // Repinta solo lo que ha cambiado
-    double now = selected * 7 + (off ? 3 : 0) + p.matchDb.load(); for (size_t i = 0; i < p.after.size(); ++i) now += (double) (i + 1) * (std::round (p.after[i] * 10) * 1.37 + std::round (p.before[i] * 10)); for (int k = 0; k < kProblems * 2; ++k) now += (k + 1) * 3.1 * p.movement (k); for (int k = 0; k < kProblems; ++k) now += (k + 1) * 0.73 * p.getAmount (k) + (k + 5) * (double) p.getFix (k).hz + (k + 3) * (double) p.getFix (k).db;
+    double now = selected * 7 + (off ? 3 : 0) + p.matchDb.load(); for (size_t i = 0; i < p.after.size(); ++i) now += (double) (i + 1) * (std::round (p.after[i] * 10) * 1.37 + std::round (p.before[i] * 10)); for (int k = 0; k < kProblems * 2; ++k) now += (k + 1) * 3.1 * p.movement (k); for (int k = 0; k < kProblems; ++k) now += (k + 1) * 0.73 * p.getAmount (k) + (k + 5) * (double) p.getFix (k).hz + (k + 3) * (double) p.getFix (k).db + (k + 2) * 0.41 * p.effectOf (k).weight;
     { const auto open = p.audible(); for (int z = 0; z < kZones; ++z) now += (z + 1) * (0.317 * p.zoneNow (z).gain + (open[(size_t) z] ? 0.0117 : 0)); }
     if (now != drawn && graph.rested()) { drawn = now; graph.repaint(); repaint (noteBox()); }
     if (const double h = p.heard(); h != heardDrawn) { heardDrawn = h; repaint (rail.withTop (again.getY() - 40)); }
@@ -321,8 +321,8 @@ void Content::showPresets()
 }
 void Content::showMics()
 {
-    juce::PopupMenu m; m.setLookAndFeel (&look); m.addSectionHeader (tr ("Adapta los consejos a tu micro. No cambia el sonido.")); m.addItem (1, tr ("No sé cuál es"), true, findMic (p.mic) == nullptr); m.addSeparator(); int i = 2; for (const auto& t : mics::all()) m.addItem (i++, micName (t), true, p.mic == micCode (t));
-    m.showMenuAsync (under (mic), [safe = SafePointer<Content> (this)] (int r) { if (safe == nullptr || r <= 0) return; safe->p.mic = r == 1 ? juce::String() : micCode (mics::all()[(size_t) r - 2]); safe->select (-1); }); // y enseña lo que dice de ese micro
+    juce::PopupMenu m; m.setLookAndFeel (&look); m.addSectionHeader (tr ("Adapta las correcciones y los consejos a tu micro.")); m.addItem (1, tr ("No sé cuál es"), true, findMic (p.mic) == nullptr); m.addSeparator(); int i = 2; for (const auto& t : mics::all()) m.addItem (i++, micName (t), true, p.mic == micCode (t));
+    m.showMenuAsync (under (mic), [safe = SafePointer<Content> (this)] (int r) { if (safe == nullptr || r <= 0) return; safe->p.setMic (r == 1 ? juce::String() : micCode (mics::all()[(size_t) r - 2])); safe->refresh(); });
 }
 void Content::showLanguages()
 {

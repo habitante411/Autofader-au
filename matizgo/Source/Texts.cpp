@@ -2,7 +2,7 @@
 
 namespace go
 {
-Story explain (Problem p, const Fix& f, float amount, bool pending, bool voice, bool omni)
+Story explain (Problem p, const Fix& f, float amount, bool pending, bool voice, bool omni, float share, const char* why)
 {
     static const char* const measured[] = {
         "Hay {1} dB de más alrededor de {2}. Ahí está el cuerpo del sonido, y en exceso lo vuelve espeso.",
@@ -49,7 +49,7 @@ Story explain (Problem p, const Fix& f, float amount, bool pending, bool voice, 
         if (voice) { s.cause = p == heavy && omni ? tr ("Un micro omnidireccional no refuerza los graves de cerca, así que seguramente venga de la sala o de la propia voz.") : tr (cause[p]); s.tip = p == heavy && omni ? tr (tip[boomy]) : tr (tip[p]); }
         else { s.cause = low ? tr ("Suele pasar con el micro muy cerca, o apuntando a la boca de la guitarra.") : tr ("En un instrumento depende mucho de adónde apunta el micro: unos centímetros cambian más que cualquier EQ."); if (low) s.tip = tr ("Apunta a la unión del mástil con la caja, a unos 20 o 30 cm."); }
     }
-    const float a = amount * 0.01f; const auto& b = f.bands[0]; const auto db = number (std::abs (b.dyn == Dyn::dynamic ? b.range : b.gain) * a, 1);
+    const float a = amount * 0.01f; const auto& b = f.bands[0]; const auto db = number (std::abs (b.dyn == Dyn::dynamic ? b.range : b.gain) * a * share, 1);
     if (a < 0.005f) s.action = tr ("Ahora mismo está apagado.");
     else switch (p)
     {
@@ -62,6 +62,7 @@ Story explain (Problem p, const Fix& f, float amount, bool pending, bool voice, 
         case thin: s.action = tr ("Subo {1} dB ahí.", db); break;
         case kProblems: break;
     }
+    if (a >= 0.005f && why != nullptr) s.action << " " << tr (why);
     return s;
 }
 } // namespace go
