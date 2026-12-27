@@ -10,7 +10,11 @@ juce::Font font (float size, Weight w) // Inter va dentro del plugin; lo que no 
 }
 void drawIcon (juce::Graphics& g, const char* path, juce::Rectangle<float> box, juce::Colour c, float stroke)
 {
-    const float s = box.getWidth() / 24; auto p = juce::Drawable::parseSVGPath (path); p.applyTransform (juce::AffineTransform::scale (s).translated (box.getX(), box.getY()));
+    drawIcon (g, juce::Drawable::parseSVGPath (path), box, c, stroke);
+}
+void drawIcon (juce::Graphics& g, const juce::Path& path, juce::Rectangle<float> box, juce::Colour c, float stroke)
+{
+    const float s = box.getWidth() / 24; auto p = path; p.applyTransform (juce::AffineTransform::scale (s).translated (box.getX(), box.getY()));
     g.setColour (c); g.strokePath (p, juce::PathStrokeType (stroke * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 void drawPanel (juce::Graphics& g, juce::Rectangle<float> r, float radius)
@@ -52,7 +56,7 @@ void Pill::paintButton (juce::Graphics& g, bool over, bool down)
     if (hasKeyboardFocus (true)) { g.setColour (ink.withAlpha (0.5f)); g.drawRoundedRectangle (r.reduced (0.75f), r.getHeight() * 0.5f, 1.5f); }
     const auto ink2 = text.withMultipliedAlpha (a); const auto t = getButtonText(); if (t.isEmpty()) { if (icon != nullptr) drawIcon (g, icon, r.withSizeKeepingCentre (17, 17), ink2, 2); return; }
     r.reduce (juce::jmin (14.0f, r.getWidth() * 0.12f), 0); if (chevron) { drawIcon (g, icon::down, r.removeFromRight (15).withSizeKeepingCentre (15, 15), ink2, 2); r.removeFromRight (7); }
-    const auto f = font (14); if (icon != nullptr) { const float free = chevron ? 0 : juce::jmax (0.0f, (r.getWidth() - 23 - widthOf (f, t)) * 0.5f); r.removeFromLeft (free); drawIcon (g, icon, r.removeFromLeft (16).withSizeKeepingCentre (16, 16), ink2, 2); r.removeFromLeft (7); }
+    const auto f = font (14); if (! art[0].isEmpty()) for (const auto& a2 : art) { drawIcon (g, a2, r.removeFromLeft (19).withSizeKeepingCentre (19, 19), ink2, 1.7f); r.removeFromLeft (7); } else if (icon != nullptr) { const float free = chevron ? 0 : juce::jmax (0.0f, (r.getWidth() - 23 - widthOf (f, t)) * 0.5f); r.removeFromLeft (free); drawIcon (g, icon, r.removeFromLeft (16).withSizeKeepingCentre (16, 16), ink2, 2); r.removeFromLeft (7); }
     g.setColour (ink2); g.setFont (f); g.drawFittedText (t, r.toNearestInt(), chevron || icon != nullptr ? juce::Justification::centredLeft : juce::Justification::centred, 1, 0.75f);
 }
 

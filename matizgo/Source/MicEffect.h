@@ -10,15 +10,15 @@ struct MicEffect { float weight = 1; const char* why = nullptr; };
 
 inline MicEffect micEffect (const mics::MicType& m, Problem p)
 {
-    const auto type = juce::String (juce::CharPointer_UTF8 (m.type)), pattern = juce::String (juce::CharPointer_UTF8 (m.pattern));
-    const bool omni = pattern.startsWith ("omni"), eight = pattern.startsWith ("figura"), tight = pattern == "supercardioide" || pattern == "hipercardioide", cardioid = pattern.startsWith ("cardioide");
+    const auto t = mics::traits (m); // mismo criterio que Matiz
+    const bool omni = juce::String (juce::CharPointer_UTF8 (m.pattern)).startsWith ("omni");
     if (p == heavy || p == boomy)
     {
         if (omni) return { 0.85f, "Algo menos de lo habitual: tu micro no engorda los graves de cerca." };
-        if (eight || tight || cardioid) return { eight ? 1.3f : tight ? 1.2f : 1.15f, "Algo más de lo habitual: tu micro engorda los graves de cerca." };
+        if (t.proximity > 0.5f) return { 1 + 0.25f * t.proximity, "Algo más de lo habitual: tu micro engorda los graves de cerca." };
     }
     if (p == boxy && omni) return { 1.15f, "Algo más de lo habitual: tu micro recoge más la sala." };
-    if (p == noAir && (type == juce::String (juce::CharPointer_UTF8 ("Din\xc3\xa1mico")) || type == "Cinta")) return { type == "Cinta" ? 1.3f : 1.2f, "Algo más de lo habitual: tu micro recoge menos aire que un condensador." };
+    if (p == noAir && t.dark > 0.55f) return { 1 + 0.3f * t.dark, "Algo más de lo habitual: tu micro recoge menos aire que un condensador." };
     return {};
 }
 }

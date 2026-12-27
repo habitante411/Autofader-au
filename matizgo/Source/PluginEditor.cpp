@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "shared/MicIcons.h"
 #include "shared/WindowSize.h"
 
 namespace go
@@ -20,6 +21,18 @@ namespace
         "M3 9h11a3 3 0 1 0-3-3M3 13h15a3 3 0 1 1-3 3M3 17h7a2 2 0 1 1-2 2", // viento
         "M20 4c-7.500 0-12.500 4-12.500 10.500V17M4 20.500l10.500-10.500M7.500 16.500h5.500c4.300-2 6.500-6 7-12.500" }; // pluma
 
+    struct MicRow : juce::PopupMenu::CustomComponent // una línea del menú de micros: dibujo del tipo, dibujo del patrón y nombre
+    {
+        MicRow (const mics::MicType& m, bool isChosen) : type (mics::typeIcon (juce::String (juce::CharPointer_UTF8 (m.type)))), pattern (mics::patternIcon (juce::String (juce::CharPointer_UTF8 (m.pattern)))), name (tr (m.type)), extra (tr (m.pattern)), chosen (isChosen) {}
+        void getIdealSize (int& w, int& h) override { w = 118 + (int) std::ceil (widthOf (font (14.5f), name + "  " + extra)); h = 29; }
+        void paint (juce::Graphics& g) override
+        {
+            const bool lit = isItemHighlighted(); auto r = getLocalBounds().toFloat().reduced (5, 1); if (lit) { g.setColour (ink); g.fillRoundedRectangle (r, 8); } r.removeFromLeft (9); const auto c = lit ? dark : hue (900);
+            drawIcon (g, type, r.removeFromLeft (20).withSizeKeepingCentre (20, 20), c, 1.7f); r.removeFromLeft (10); drawIcon (g, pattern, r.removeFromLeft (20).withSizeKeepingCentre (20, 20), lit ? dark : hue (4000), 1.7f); r.removeFromLeft (12); if (chosen) drawIcon (g, icon::check, r.removeFromRight (24).withSizeKeepingCentre (15, 15), lit ? dark : power, 2.8f);
+            const auto f = font (14.5f); g.setFont (f); g.setColour (lit ? dark : ink); g.drawText (name, r, juce::Justification::centredLeft); r.removeFromLeft (widthOf (f, name) + 8); g.setColour (lit ? dark : label); g.drawText (extra, r, juce::Justification::centredLeft);
+        }
+        const juce::Path type, pattern; const juce::String name, extra; const bool chosen;
+    };
     juce::PopupMenu::Options under (juce::Component& c) { return juce::PopupMenu::Options().withTargetComponent (c); }
 
     // Reparto de la ventana
@@ -221,7 +234,7 @@ Content::Content (Processor& proc) : p (proc), source ({ tr ("Voz"), tr ("Instru
     graph.onPick = [this] (int k) { select (k); };
     preset.chevron = mic.chevron = true; preset.fill = pillStrong; preset.text = juce::Colours::white; preset.onClick = [this] { showPresets(); }; mic.onClick = [this] { showMics(); }; language.onClick = [this] { showLanguages(); }; size.onClick = [this] { showSizes(); };
     previous.onClick = [this] { choosePreset (juce::jmax (0, p.getCurrentProgram() - 1)); }; next.onClick = [this] { choosePreset (juce::jmin (p.getNumPrograms() - 1, p.getCurrentProgram() + 1)); };
-    const auto name = [] (juce::Button& b, const juce::String& t) { b.setTooltip (t); b.setTitle (t); }; name (previous, tr ("Preset anterior")); name (next, tr ("Preset siguiente")); name (language, tr ("Idioma")); name (size, tr ("Tamaño de la ventana")); name (mic, tr ("Adapta las correcciones y los consejos a tu micro.")); name (power, tr ("Enciende o apaga Matiz Go"));
+    const auto name = [] (juce::Button& b, const juce::String& t) { b.setTooltip (t); b.setTitle (t); }; name (previous, tr ("Preset anterior")); name (next, tr ("Preset siguiente")); name (language, tr ("Idioma")); name (size, tr ("Tamaño de la ventana")); name (power, tr ("Enciende o apaga Matiz Go"));
     power.onClick = [this] { p.setParam ("bypass", p.getState().getRawParameterValue ("bypass")->load() > 0.5f ? 0.0f : 1.0f); refresh(); };
     source.onPick = [this] (int i) { p.setSource (i == 0); if (i == 1 && selected >= 0 && ! shownFor (selected, false)) selected = -1; resized(); refresh(); };
     findOut.onClick = [this] { selected = -1; p.findOut(); refresh(); };
@@ -261,7 +274,7 @@ void Content::refresh()
     for (int i = 0; i < kProblems; ++i) problems[(size_t) i]->update (i == selected);
     const auto set = [] (juce::Button& b, const juce::String& t) { if (b.getButtonText() != t) b.setButtonText (t); };
     set (preset, p.matchesProgram() ? p.getProgramName (p.getCurrentProgram()) : tr ("Presets")); set (language, juce::String (lang::info ((int) lang::current()).code).toUpperCase()); set (size, juce::String (sizeNow != nullptr ? sizeNow() : 100) + " %");
-    const auto* m = findMic (p.mic); set (mic, m == nullptr ? tr ("Micro") : micName (*m)); findOut.setEnabled (! p.isSearching());
+    const auto* m = findMic (p.mic); set (mic, m == nullptr ? tr ("Micro") : tr (m->type)); if (p.mic != micDrawn) { micDrawn = p.mic; mic.art[0] = m == nullptr ? juce::Path() : mics::typeIcon (juce::String (juce::CharPointer_UTF8 (m->type))); mic.art[1] = m == nullptr ? juce::Path() : mics::patternIcon (juce::String (juce::CharPointer_UTF8 (m->pattern))); const auto what = tr ("Adapta las correcciones y los consejos a tu micro."); mic.setTooltip (m == nullptr ? what : micName (*m) + ". " + what); mic.setTitle (m == nullptr ? tr ("Micro") : micName (*m)); mic.repaint(); } findOut.setEnabled (! p.isSearching());
     const bool off = p.getState().getRawParameterValue ("bypass")->load() > 0.5f; if (const auto c = off ? pillStrong : night::power; power.fill != c) { power.fill = c; power.text = off ? faint : juce::Colour (0xff0c1a10); power.repaint(); }
     const auto mon = p.monitor.load(); listen.choose (mon == Processor::Monitor::before ? 0 : mon == Processor::Monitor::after ? 1 : 2);
     if (selected != attached)
@@ -319,9 +332,14 @@ void Content::showPresets()
     juce::PopupMenu m; m.setLookAndFeel (&look); m.addSectionHeader (tr ("Presets")); for (int i = 0; i < p.getNumPrograms(); ++i) m.addItem (i + 1, p.getProgramName (i), true, i == p.getCurrentProgram());
     m.showMenuAsync (under (preset), [safe = SafePointer<Content> (this)] (int r) { if (safe != nullptr && r > 0) safe->choosePreset (r - 1); });
 }
+juce::PopupMenu Content::micMenu()
+{
+    juce::PopupMenu m; m.setLookAndFeel (&look); m.addSectionHeader (tr ("Adapta las correcciones y los consejos a tu micro.")); m.addItem (1, tr ("No sé cuál es"), true, findMic (p.mic) == nullptr); m.addSeparator(); int i = 2; for (const auto& t : mics::all()) m.addCustomItem (i++, std::make_unique<MicRow> (t, p.mic == micCode (t)), nullptr, micName (t));
+    return m;
+}
 void Content::showMics()
 {
-    juce::PopupMenu m; m.setLookAndFeel (&look); m.addSectionHeader (tr ("Adapta las correcciones y los consejos a tu micro.")); m.addItem (1, tr ("No sé cuál es"), true, findMic (p.mic) == nullptr); m.addSeparator(); int i = 2; for (const auto& t : mics::all()) m.addItem (i++, micName (t), true, p.mic == micCode (t));
+    auto m = micMenu();
     m.showMenuAsync (under (mic), [safe = SafePointer<Content> (this)] (int r) { if (safe == nullptr || r <= 0) return; safe->p.setMic (r == 1 ? juce::String() : micCode (mics::all()[(size_t) r - 2])); safe->refresh(); });
 }
 void Content::showLanguages()

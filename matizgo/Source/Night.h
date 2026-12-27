@@ -24,6 +24,7 @@ constexpr const char *left = "m15 18-6-6 6-6", *right = "m9 18 6-6-6-6", *down =
     *mic = "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3M6 11a6 6 0 0 0 12 0M12 17v4", *wand = "m4 20 11-11M14 4v3M20 10h-3M18.5 5.5 17 7M17 13l1.5 1.5M9 5l1 1", *check = "m6 12.5 4 4 8-9", *updown = "M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4";
 }
 void drawIcon (juce::Graphics&, const char* path, juce::Rectangle<float>, juce::Colour, float stroke = 1.8f);
+void drawIcon (juce::Graphics&, const juce::Path&, juce::Rectangle<float>, juce::Colour, float stroke = 1.8f);
 void drawPanel (juce::Graphics&, juce::Rectangle<float>, float radius = 18); // tarjeta flotante con su sombra
 float drawBlock (juce::Graphics&, juce::Rectangle<float>, const juce::String&, float size, juce::Colour, Weight = Weight::medium, juce::Justification = juce::Justification::topLeft); // texto con saltos: encoge un poco si no cabe
 
@@ -42,7 +43,7 @@ class Pill : public juce::Button
 public:
     explicit Pill (const char* iconPath = nullptr) : Button ({}), icon (iconPath) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
     void paintButton (juce::Graphics&, bool over, bool down) override;
-    const char* icon; bool chevron = false; juce::Colour fill = pill, text = soft;
+    const char* icon; juce::Path art[2]; bool chevron = false; juce::Colour fill = pill, text = soft;
 };
 
 class Segments : public juce::Component // «una de estas»

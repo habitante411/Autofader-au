@@ -91,6 +91,7 @@ public:
     void resized() override;
     void refresh();
     void select (int problem) { selected = problem; refresh(); }
+    juce::PopupMenu micMenu();
     Graph& spectrumView() { return graph; }
     std::function<void (int percent)> onSize; std::function<int()> sizeNow; std::function<void()> onLanguage;
 private:
@@ -100,7 +101,7 @@ private:
     Backdrop backdrop; std::array<std::unique_ptr<ProblemButton>, kProblems> problems; FindButton findOut;
     std::array<std::unique_ptr<ZoneControl>, kZones> strip; night::Pill hearAll, preset, previous { night::icon::left }, next { night::icon::right }, mic { night::icon::mic }, language, size, power { night::icon::power }, again { night::icon::reset }, remove { night::icon::trash };
     night::Segments source, listen; night::Knob amount; night::Bar output;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAtt, outputAtt; int attached = -2; double drawn = -1e30, heardDrawn = -1, outDrawn = -1e30;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAtt, outputAtt; juce::String micDrawn { "?" }; int attached = -2; double drawn = -1e30, heardDrawn = -1, outDrawn = -1e30;
     Graph graph; Card card; juce::TooltipWindow tips { this, 500 };
 };
 
