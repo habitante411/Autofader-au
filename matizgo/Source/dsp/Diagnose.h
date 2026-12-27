@@ -105,6 +105,9 @@ public:
             f.level = db >= clear ? Fix::Level::clear : db >= slight ? Fix::Level::slight : Fix::Level::notFound; return f.level != Fix::Level::notFound;
         };
         const auto size = [] (double v, double lo, double hi) { return (float) std::clamp (v, lo, hi); };
+        // Parte del exceso que se quita: algo más de la mitad si es leve y casi todo si es claro. Con menos, a igual
+        // sonoridad, el cambio no se oye; con todo, la pista pierde el carácter.
+        const auto share = [] (double db, double slight, double clear) { return db * std::clamp (0.6 + 0.25 * (db - slight) / (clear - slight), 0.6, 0.85); };
         const auto band = [&out] (Problem p) -> Band& { return out[(size_t) p].bands[0]; };
         const auto levels = [&use] (const Band& b) { std::vector<float> v; for (auto* f : use) v.push_back ((float) detector (*f, b)); return v; };
 
@@ -112,31 +115,33 @@ public:
         // el pico es la nota, y por sí solo no quiere decir que sobren graves.
         { const auto zone = [&] (double lo, double hi) { double p = 0, q = 0; for (int k = 0; k < kGrid; ++k) if (gridHz (k) >= lo && gridHz (k) <= hi) { p += std::pow (10, mean[(size_t) k] / 10); q += std::pow (10, normal[(size_t) k] / 10); } return toDb (p) - toDb (q); };
           const double lo = std::max (110.0, edge), db = lo < 300 ? zone (lo, 420) - zone (600, 5000) : 0; const Curve wide = smooth (dev, 0.6); double w = 0, c = 0; for (int k = 0; k < kGrid; ++k) if (gridHz (k) >= lo && gridHz (k) <= 420) { const double x = std::max (0.0, wide[(size_t) k]); w += x; c += x * std::log2 (gridHz (k)); }
-          const double hz = w > 0 ? std::exp2 (c / w) : 220; band (heavy).q = 0.7f; if (grade (heavy, hz, db, voice ? 5 : 3.5, voice ? 7.5 : 5.5)) { band (heavy).freq = (float) hz; band (heavy).gain = -size (0.5 * db, 2.5, 5.5); } else band (heavy).gain = -1.5f; }
+          const double hz = w > 0 ? std::exp2 (c / w) : 220; band (heavy).q = 0.7f; if (grade (heavy, hz, db, voice ? 5 : 3.5, voice ? 7.5 : 5.5)) { band (heavy).freq = (float) hz; band (heavy).gain = -size (share (db, voice ? 5 : 3.5, voice ? 7.5 : 5.5), 3, 9); } else band (heavy).gain = -2.5f; }
         // Retumba: unas notas graves suenan mucho más que las otras. Se compara cada nota con las demás,
         // para no confundir la nota que más se canta con una resonancia.
         { const auto [hz, db] = ringing (use); auto& f = out[boomy]; f.bands[1].freq = (float) std::clamp (edge * 0.72, 30.0, 120.0);
           const bool found = grade (boomy, hz, db, 5, 8); if (found) { band (boomy).freq = (float) hz; band (boomy).q = 2; } else f.hz = band (boomy).freq;
-          band (boomy).range = found ? -size (0.8 * db, 3, 7) : -2.0f; band (boomy).threshold = (float) std::clamp (percentile (levels (band (boomy)), found ? 0.5 : 0.7), -78.0, 18.0); }
+          band (boomy).range = found ? -size (1.2 * db, 4, 11) : -3.0f; band (boomy).threshold = (float) std::clamp (percentile (levels (band (boomy)), found ? 0.5 : 0.7), -78.0, 18.0); }
         // Caja y nariz: bultos en los medios
         const auto mid = [&] (Problem p, double lo, double hi, double q) { const int k = peakOf (bump, lo, hi); if (k < 0) return; const bool edgePeak = (k > 0 && bump[(size_t) k - 1] > bump[(size_t) k]) || (k < kGrid - 1 && bump[(size_t) k + 1] > bump[(size_t) k]); // la falda de otro bulto
-            const double db = edgePeak ? 0 : std::min (bump[(size_t) k] + 1, dev[(size_t) k] + 2); if (grade (p, gridHz (k), db, 3.2, 4.8)) { band (p).freq = (float) gridHz (k); band (p).q = (float) q; band (p).gain = -size (0.7 * db, 2, 6); } else { out[(size_t) p].hz = band (p).freq; band (p).gain = -1.5f; } };
+            const double db = edgePeak ? 0 : std::min (bump[(size_t) k] + 1, dev[(size_t) k] + 2); if (grade (p, gridHz (k), db, 3.2, 4.8)) { band (p).freq = (float) gridHz (k); band (p).q = (float) q; band (p).gain = -size (db, 3, 8); } else { out[(size_t) p].hz = band (p).freq; band (p).gain = -2.5f; } };
         mid (boxy, 340, 760, 1.4); mid (nasal, 800, 1700, 1.8);
         // No se entiende: las consonantes quedan por debajo del cuerpo
-        { const double db = average (150, 400) - average (1500, 4500); if (grade (unclear, 3000, db, 3, 6)) { band (unclear).gain = size (0.35 * db, 1.5, 4); out[unclear].bands[1].gain = -size (0.2 * db, 1, 2.5); } else { band (unclear).gain = 1.5f; out[unclear].bands[1].gain = -0.5f; } }
+        { const double db = average (150, 400) - average (1500, 4500); if (grade (unclear, 3000, db, 3, 6)) { band (unclear).gain = size (0.5 * db, 2, 5.5); out[unclear].bands[1].gain = -size (0.35 * db, 1, 4); } else { band (unclear).gain = 2; out[unclear].bands[1].gain = -1; } }
         // Áspera: 2,2 a 5,5 kHz por encima de lo normal; solo se baja cuando salta
-        { const Curve w = smooth (dev, 0.2); const int k = peakOf (w, 2200, 5200); const double db = w[(size_t) k] - rest (300, 2000); band (harsh).freq = (float) gridHz (k); const bool found = grade (harsh, gridHz (k), db, 5, 7.5); const auto v = levels (band (harsh)); band (harsh).threshold = (float) std::clamp (percentile (v, 0.7), -78.0, 18.0); band (harsh).range = found ? -size (0.6 * db, 3, 6) : -2.0f; }
+        { const Curve w = smooth (dev, 0.2); const int k = peakOf (w, 2200, 5200); const double db = w[(size_t) k] - rest (300, 2000); band (harsh).freq = (float) gridHz (k); const bool found = grade (harsh, gridHz (k), db, 5, 7.5); const auto v = levels (band (harsh)); band (harsh).threshold = (float) std::clamp (percentile (v, 0.7), -78.0, 18.0); band (harsh).range = found ? -size (db, 4.5, 10) : -3.0f; }
         // Eses: ratos en los que casi toda la energía está entre 5 y 10 kHz
         { std::vector<std::pair<float, const Frame*>> v; const auto l = levels (band (esses)); for (size_t i = 0; i < n; ++i) v.push_back ({ l[i], use[i] }); std::sort (v.begin(), v.end(), [] (auto& a, auto& b) { return a.first > b.first; });
           Curve hot {}; const size_t m = std::max<size_t> (3, n / 25); for (int k = 0; k < kGrid; ++k) { double p = 0; for (size_t i = 0; i < m; ++i) p += std::pow (10, (*v[i].second)[(size_t) k] / 10); hot[(size_t) k] = toDb (p / (double) m); }
           const int k = peakOf (smooth (hot, 0.3), 4800, 9500); band (esses).freq = (float) gridHz (k); const auto w = levels (band (esses)); const double top97 = percentile (w, 0.97), midway = percentile (w, 0.5);
-          const bool found = grade (esses, gridHz (k), top97 + 10, 4, 7); band (esses).threshold = (float) std::clamp (std::max (midway + 5, top97 - 9), -78.0, 18.0); band (esses).range = found ? -size (0.8 * (top97 + 10), 3.5, 8) : -2.5f;
+          const bool found = grade (esses, gridHz (k), top97 + 10, 4, 7); band (esses).threshold = (float) std::clamp (std::max (midway + 4, top97 - 14), -78.0, 18.0); band (esses).q = found ? 0.9f : 1.3f; band (esses).range = found ? -size (1.3 * (top97 + 10), 6, 12) : -4.0f;
           int on = 0; for (float x : w) if (x > band (esses).threshold + 2) ++on; out[esses].percent = 100.0f * (float) on / (float) n; }
+        // Áspera y eses a menos de media octava se pisan: cada una algo menos, para que juntas no apaguen las consonantes
+        if (out[harsh].level != Fix::Level::notFound && out[esses].level != Fix::Level::notFound && std::abs (std::log2 (band (esses).freq / band (harsh).freq)) < 0.5f) { band (harsh).range *= 0.75f; band (esses).range *= 0.75f; }
         // Aire: lo que falta entre 9 y 15 kHz
-        { const double db = rest (1000, 6000) - average (9000, 15000); if (grade (noAir, 11000, db, 6, 9)) band (noAir).gain = size (0.35 * db, 2, 5); else band (noAir).gain = 1.5f;
+        { const double db = rest (1000, 6000) - average (9000, 15000); if (grade (noAir, 11000, db, 6, 9)) band (noAir).gain = size (0.35 * db, 2.5, 5); else band (noAir).gain = 2;
           const double up = [&] { double p = 0; for (int k = 0; k < kGrid; ++k) if (gridHz (k) >= 9500) p += std::pow (10, mean[(size_t) k] / 10); return toDb (p); }(); if (up < -52) { out[noAir].level = Fix::Level::empty; band (noAir).freq = 5500; band (noAir).gain = 1.5f; } }
         // Fina: le falta cuerpo
-        { const double db = rest (450, 4000) - average (std::max (120.0, edge), std::max (300.0, edge * 1.5)); if (grade (thin, std::clamp (edge * 1.3, 150.0, 260.0), db, 5.5, 9)) band (thin).gain = size (0.5 * db, 2, 4.5); else band (thin).gain = 1.5f; band (thin).freq = (float) std::clamp (edge * 1.3, 150.0, 260.0); }
+        { const double db = rest (450, 4000) - average (std::max (120.0, edge), std::max (300.0, edge * 1.5)); if (grade (thin, std::clamp (edge * 1.3, 150.0, 260.0), db, 5.5, 9)) band (thin).gain = size (0.65 * db, 3, 6.5); else band (thin).gain = 2; band (thin).freq = (float) std::clamp (edge * 1.3, 150.0, 260.0); }
         return out;
     }
 

@@ -68,6 +68,10 @@ int main (int argc, char** argv)
 
     // Corregir de verdad: tras aplicar la propuesta, el exceso baja
     { const auto bad = with (clean, { bell (220, 13, 0.8f) }); const auto r = run (bad); const auto after = run (with (bad, { r[heavy].bands[0] })); check (after[heavy].db < r[heavy].db - 2, "aplicar la corrección reduce lo que medía (dB que quedan)", after[heavy].db); }
+    // Con una sola pulsación se tiene que oír: lo claro baja hasta dejar de avisar, sin pasarse a «fina»
+    for (float extra : { 11.0f, 13.0f, 15.0f }) { const auto bad = with (clean, { bell (220, extra, 0.8f) }); const auto r = run (bad), after = run (with (bad, { r[heavy].bands[0] })); check (! clear (after, heavy) && after[heavy].db < 0.5f * r[heavy].db, "lo claro se corrige más de la mitad (dB que quedan)", after[heavy].db); check (after[thin].level == Fix::Level::notFound, "   sin dejarla fina (dB)", after[thin].db); }
+    // En un ruido constante lo dinámico baja poco: en voces reales, que saltan, baja mucho más
+    { const auto r = run (with (clean, { bell (4700, 13, 1.2f) })), after = run (with (with (clean, { bell (4700, 13, 1.2f) }), { r[harsh].bands[0], r[esses].bands[0] })); check (after[harsh].db < r[harsh].db - 2 && after[unclear].level == Fix::Level::notFound, "áspera, y eses si las hay: baja sin apagar las consonantes (dB)", after[harsh].db); }
     // Instrumento: sin referencia de voz, contra su propia caída
     { const auto r = run (with (clean, { bell (200, 10, 0.9f) }), false); check (r[heavy].level != Fix::Level::notFound, "instrumento con 10 dB de más en 200 Hz: pesada", r[heavy].db); for (auto p : Diagnosis::worst (r, false)) check (p != esses && p != nasal && p != unclear, "   sin problemas que solo tienen sentido en una voz", p); }
     // Otras frecuencias de muestreo no se probaban con voz: que al menos no fallen y digan lo mismo
