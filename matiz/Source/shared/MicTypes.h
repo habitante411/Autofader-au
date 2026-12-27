@@ -1,5 +1,7 @@
 #pragma once
 #include "../dsp/Engine.h"
+#include "../dsp/MicTraits.h"
+#include <string>
 #include <vector>
 
 // Micrófonos por tipo de cápsula y patrón polar, sin modelos. Son puntos de partida según cómo se comporta cada tipo,
@@ -49,5 +51,15 @@ inline const std::vector<MicType>& all()
         { "Par Blumlein", "figuras de 8", pair, { cut (65, 12), close (180, -4), side (Shape::lowCut, 120, 0), air (9000, 1.5f) } },
         { "Par MS", "cardioide y figura de 8", pair, { cut (70, 12), moving (Shape::bell, 220, -3, 1, -6, 20, 240), side (Shape::lowCut, 130, 0), side (Shape::highShelf, 8000, 1) } } };
     return list;
+}
+inline int find (const std::string& type, const std::string& pattern) { const auto& l = all(); for (size_t i = 0; i < l.size(); ++i) if (type == l[i].type && pattern == l[i].pattern) return (int) i; return -1; }
+
+// El mismo criterio para Matiz y Matiz Go. La cercanía depende del patrón; el agudo, del tipo de cápsula.
+inline MicTraits traits (const MicType& m)
+{
+    struct Row { const char* name; float a, b; }; MicTraits t; const std::string type (m.type), pattern (m.pattern);
+    static const Row near[] = { { "subcardioide", 0.35f, 0 }, { "cardioide", 0.6f, 0 }, { "supercardioide", 0.75f, 0 }, { "hipercardioide", 0.85f, 0 }, { "figura de 8", 1, 0 }, { "lobular", 0.4f, 0 }, { "cardioides", 0.4f, 0 }, { "figuras de 8", 0.7f, 0 }, { "cardioide y figura de 8", 0.5f, 0 } }; // los omni, 0
+    static const Row tone[] = { { "Condensador grande", 0, 0.3f }, { "Condensador pequeño", 0, 0.5f }, { "Condensador", 0, 0.5f }, { "Dinámico", 0.6f, 0.3f }, { "Cinta", 1, 0 }, { "De solapa", 0.5f, 0.2f }, { "De diadema", 0.2f, 0.5f }, { "De cañón", 0, 0.7f }, { "De superficie", 0, 0.5f }, { "Par XY", 0, 0.4f }, { "Par ORTF", 0, 0.4f }, { "Par AB", 0, 0.3f }, { "Par Blumlein", 0.3f, 0.2f }, { "Par MS", 0, 0.3f } };
+    for (const auto& r : near) if (pattern == r.name) t.proximity = r.a; for (const auto& r : tone) if (type == r.name) { t.dark = r.a; t.harsh = r.b; } return t;
 }
 }

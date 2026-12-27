@@ -2,6 +2,7 @@
 #include "PluginProcessor.h"
 #include "shared/WindowSize.h"
 #include "shared/Look.h"
+#include "shared/MicIcons.h"
 
 namespace ui
 {
@@ -92,16 +93,16 @@ public:
     ~MatizView() override;
     void paint (juce::Graphics&) override; void resized() override; void tick();
     bool keyPressed (const juce::KeyPress&) override;
-    ui::Graph graph; MatizProcessor& p; void message (const juce::String&);
+    ui::Graph graph; MatizProcessor& p; void message (const juce::String&); void analyseAgain();
 
 private:
-    void refreshPanel(); void rebuildPresets(); void presetChosen (int); void askPresetName(); void viewMenu(); void sizeMenu(); void kindMenu (juce::TextButton&, bool star); void nameKinds(); void langMenu(); juce::Component* menuParent(); void matchMenu(); void trackMenu(); void phaseMenu(); void stepPreset (int); juce::String bandText() const; juce::String phaseText() const;
+    void refreshPanel(); void rebuildPresets(); void presetChosen (int); void askPresetName(); void viewMenu(); void sizeMenu(); void kindMenu (juce::TextButton&, bool star); void nameKinds(); void micMenu(); void langMenu(); juce::Component* menuParent(); void matchMenu(); void trackMenu(); void phaseMenu(); void stepPreset (int); juce::String bandText() const; juce::String phaseText() const;
     void forOthers (const std::function<void (int)>&);
     void layoutUnmask(); juce::String unmaskText() const; juce::String adaptText() const;
     void openCard (bool open, bool adapt); bool cardReady() const; int cardCount() const; matiz::Band cardBand (int) const;
 
     MatizEditor& editor;
-    juce::ComboBox presets; juce::TextButton undo, redo, ab, copyAb, tracks, bypass, prevB, nextB, phaseB, sketchB, matchB, holeB, adaptB, resetB, viewB, sizeB, langB, autoB, invertB, on, remove, zone, delta, measureB, relative, below, ext, freeB, applyB, laterB, ownB, starB, closeB;
+    juce::ComboBox presets; juce::TextButton undo, redo, ab, copyAb, tracks, bypass, prevB, nextB, phaseB, sketchB, matchB, holeB, adaptB, resetB, viewB, sizeB, langB, autoB, invertB, on, remove, zone, delta, measureB, relative, below, ext, freeB, applyB, laterB, ownB, starB, closeB, cardResetB, micB;
     ui::Segmented character, place, mode, react, intensity;
     ui::Knob freq, gain, q, slope, range, attack, release, density, scLow, scHigh, drive, scale, output, balance;
     ui::ShapePicker shape; ui::ThresholdMeter meter;

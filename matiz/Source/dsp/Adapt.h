@@ -1,5 +1,6 @@
 #pragma once
 #include "Assist.h"
+#include "MicTraits.h"
 #include <deque>
 
 // Adaptar: escucha la pista unos segundos y propone una EQ para ese sonido.
@@ -7,6 +8,7 @@
 // (una nota que retumba, una ese) con una dinámica. Solo recorta lo que se sale de la
 // tendencia de la propia pista; si se dice qué instrumento es, además la acerca un poco a un balance de referencia,
 // respeta su cuerpo y mira con más atención donde suele molestar.
+// Si además se dice el micro, sus tendencias (MicTraits.h) deciden cuánto se insiste en lo que ya se ha oído.
 // Se ejecuta fuera del hilo de audio.
 namespace matiz
 {
@@ -14,6 +16,7 @@ struct Advice
 {
     enum class Why { rumble, excess, jumps, tone };
     Band band; Why why = Why::excess;
+    enum class Mic { none, near, dark, harsh }; Mic mic = Mic::none; // si el micro elegido lo explica
     float amount = 0; // rumble: dB que hay ahí abajo; excess: dB de más; jumps: % del tiempo que actúa; tone: dB que se corrigen
 };
 
@@ -40,6 +43,7 @@ public:
 
     std::vector<Advice> advice;
     float intensity = 1; const Instrument* kind = nullptr; // nullptr: su propio tono
+    MicTraits mic;                                         // todo a 0: sin indicar
     std::vector<Band> existing; // lo que ya hay puesto: se cuenta con ello y no se propone dos veces
 
     void push (const float* x, int n) // entrada de la pista en mono, sin ecualizar: lo mismo que oyen los detectores
@@ -103,7 +107,7 @@ public:
         const int main = (int) (std::max_element (mean.begin(), mean.end()) - mean.begin()); if (gridHz (main) < 120) silence (gridHz (main), 0.5); // el golpe de un bombo, la nota de un bajo
         for (int k = 0; k < kGrid; ++k) if (gridHz (k) < edge * 1.45) left[(size_t) k] = 0; // la fundamental más grave es la pista, no un exceso
         for (const auto& b : existing) if (b.on && b.shape == Shape::bell && (b.gain < 0 || b.range < 0)) silence (b.freq, 0.8);
-        const auto care = [this] (int k) { const double hz = gridHz (k); return kind == nullptr ? 1.0 : kind->body.has (hz) ? 0.65 : kind->watch.has (hz) ? 1.25 : 1.0; };
+        const auto care = [this] (int k) { const double hz = gridHz (k); const double m = hz > 90 && hz < 350 ? 1 + 0.35 * mic.proximity : hz > 2500 && hz < 8000 ? 1 + 0.25 * mic.harsh : 1.0; return m * (kind == nullptr ? 1.0 : kind->body.has (hz) ? 0.65 : kind->watch.has (hz) ? 1.25 : 1.0); };
         while (found.size() < 3)
         {
             int at = 1; for (int k = 1; k < kGrid - 1; ++k) if (left[(size_t) k] * care (k) > left[(size_t) at] * care (at)) at = k;
@@ -117,7 +121,8 @@ public:
             Advice x; x.band.freq = (float) hz; x.band.q = (float) std::clamp (1 / (std::exp2 (width / 2) - std::exp2 (-width / 2)), 0.7, 3.0);
             for (int f = 0; f < n; ++f) col[(size_t) f] = (float) detector (frames[(size_t) f], x.band);
             const auto levels = col; const double mid = percentile (col, 0.5), hot = percentile (col, 0.92);
-            if (hot - mid > (hz > 4000 ? 4.5 : 5.5)) // a ratos: dinámica
+            const bool near = hz > 90 && hz < 350 && mic.proximity >= 0.35f; x.mic = near ? Advice::Mic::near : hz > 2500 && hz < 8000 && mic.harsh >= 0.5f ? Advice::Mic::harsh : Advice::Mic::none;
+            if (hot - mid > (hz > 4000 ? 4.5 : near ? 5.5 - 2 * mic.proximity : 5.5)) // a ratos: dinámica. La cercanía va y viene: con esos micros se prefiere
             {
                 const double thr = percentile (col, 0.6); const bool sharp = hz > 2000;
                 x.why = Advice::Why::jumps; x.band.dyn = Dyn::dynamic; x.band.relative = true; x.band.threshold = (float) std::clamp (thr, -78.0, 18.0); x.band.attack = sharp ? 3.0f : 15.0f; x.band.release = sharp ? 70.0f : 200.0f;
@@ -147,8 +152,14 @@ public:
             }
             lo2.band.shape = Shape::lowShelf; hi2.band.shape = Shape::highShelf;
             // Voz y mezcla tienen una referencia medida; las de los instrumentos son aproximadas y pesan menos.
-            const bool measured = kind->balance[0] > 0; const double trust = measured ? 0.4 : 0.3, most = measured ? 3 : 2;
-            for (auto* x : { &lo2, &hi2 }) { x->why = Advice::Why::tone; x->band.q = 0.71f; x->amount = x->band.gain = (float) std::clamp (trust * x->amount * intensity, -most, most); if (std::abs (x->amount) >= 0.8f) tone.push_back (*x); }
+            const bool measured = kind->balance[0] > 0; const double trust = measured ? 0.4 : 0.3, most = measured ? 3.0 : 2.0;
+            for (auto* x : { &lo2, &hi2 })
+            {
+                x->why = Advice::Why::tone; x->band.q = 0.71f; 
+                const bool lows = x == &lo2, cuts = x->amount < 0; const double push = lows && cuts ? mic.proximity : ! lows && ! cuts ? mic.dark : 0; // graves de más por cercanía, o agudos que el micro no recoge
+                x->amount = x->band.gain = (float) std::clamp ((trust * (1 + 0.6 * push) - (! lows && cuts ? 0.15 * mic.dark : 0)) * x->amount * intensity, -most - push, most + push); x->mic = push < 0.35 ? Advice::Mic::none : lows ? Advice::Mic::near : Advice::Mic::dark;
+                if (std::abs (x->amount) >= 0.8f) tone.push_back (*x);
+            }
         }
         while (advice.size() + found.size() + tone.size() > 5) found.pop_back(); // las menores
         for (auto& x : found) add (x); for (auto& x : tone) add (x);

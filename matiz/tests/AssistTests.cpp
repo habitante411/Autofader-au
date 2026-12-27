@@ -1,6 +1,7 @@
 // Pruebas de dibujar/igualar y del buscador de enmascaramiento.
 // Uso: MatizAssistTests [voz.f32 mono 48 kHz]
 #include "dsp/Adapt.h"
+#include "shared/MicTypes.h"
 #include <cstdio>
 #include <memory>
 #include <random>
@@ -102,6 +103,22 @@ int main (int argc, char** argv)
             }
             setRms (x, -20); ad.push (x.data(), n); ad.ask(); double worst = 0, cut = 0; for (auto& q : ad.advice) if (q.why == Advice::Why::rumble) cut = q.band.freq; else worst = std::max (worst, (double) std::abs (q.band.gain + q.band.range));
             char t[120]; std::snprintf (t, 120, "adaptar como %s: con su propio balance no corrige (dB)", kind.code); check (worst < 1.6 && cut <= kind.cutTop, t, worst);
+        }
+        { // El micro elegido solo pesa sobre lo que se oye: con un sonido equilibrado no inventa nada
+            const auto noise = [&] (const Adapter& ref, double lows, double highs) // ruido con el balance de ref, con dB de más por debajo de 200 Hz y por encima de 5 kHz
+            {
+                Buf x ((size_t) n); std::mt19937 r (5); std::normal_distribution<float> d (0, 0.1f); RealFft f (4096); std::vector<float> in (4096), re (2049), im (2049), gain (2049);
+                for (int k = 1; k <= 2048; ++k) { const double hz = k * SR / 4096; gain[(size_t) k] = (float) (std::pow (10, (ref.reference (hz) - ref.reference (1000) + lows / (1 + std::pow (hz / 200, 4)) + highs / (1 + std::pow (5000 / hz, 4))) / 20) * std::sqrt (1000 / hz)); }
+                for (int p = 0; p + 4096 <= n; p += 2048) { for (auto& v : in) v = d (r); f.forward (in.data(), re.data(), im.data()); for (size_t k = 0; k <= 2048; ++k) { re[k] *= gain[k]; im[k] *= gain[k]; } f.inverse (re.data(), im.data(), in.data()); for (int i = 0; i < 4096; ++i) x[(size_t) (p + i)] += in[(size_t) i] * (float) (std::sin (kPi * (i + 0.5) / 4096)); }
+                setRms (x, -20); return x;
+            };
+            const auto shelfOf = [&] (const Buf& x, MicTraits m, Shape s, Advice::Mic& why) { Adapter a; a.kind = findInstrument ("voice"); a.mic = m; a.prepare (SR); a.push (x.data(), n); a.ask(); why = Advice::Mic::none; for (auto& q : a.advice) if (q.band.shape == s) { why = q.mic; return (double) q.band.gain; } return 0.0; };
+            Adapter ref; ref.kind = findInstrument ("voice"); const auto even = noise (ref, 0, 0), boomy = noise (ref, 7, 0), dull = noise (ref, 0, -7); double worst = 0; int known = 0;
+            for (const auto& m : mics::all()) { const auto t = mics::traits (m); if (t.dark + t.harsh > 0) ++known; Adapter a; a.kind = ref.kind; a.mic = t; a.prepare (SR); a.push (even.data(), n); a.ask(); for (auto& q : a.advice) if (q.why != Advice::Why::rumble) worst = std::max (worst, (double) std::abs (q.band.gain + q.band.range)); }
+            check (worst < 1.6, "adaptar con cada micro: si la voz ya está equilibrada no inventa nada (dB)", worst); check (known == (int) mics::all().size(), "   todos los tipos de micro tienen sus tendencias", known);
+            const auto omni = mics::traits (mics::all()[1]), eight = mics::traits (mics::all()[2]), ribbon = mics::traits (mics::all()[10]); Advice::Mic w0, w1; const double a0 = shelfOf (boomy, omni, Shape::lowShelf, w0), a1 = shelfOf (boomy, eight, Shape::lowShelf, w1);
+            check (a0 < -0.8 && a1 < a0 - 0.4 && w0 == Advice::Mic::none && w1 == Advice::Mic::near, "   graves de más: con figura de 8 baja más que con omni, y lo explica (dB)", a1 - a0); const double b0 = shelfOf (dull, omni, Shape::highShelf, w0), b1 = shelfOf (dull, ribbon, Shape::highShelf, w1);
+            check (b0 > 0.8 && b1 > b0 + 0.4 && w0 == Advice::Mic::none && w1 == Advice::Mic::dark, "   agudos de menos: con cinta sube más, y lo explica (dB)", b1 - b0);
         }
         check (findInstrument ("voice") != nullptr && findInstrument ("no") == nullptr, "instrumentos por código", (double) instruments().size());
     }

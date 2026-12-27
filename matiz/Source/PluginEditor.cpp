@@ -351,6 +351,12 @@ void Graph::menuFor (int b)
 //==============================================================================
 using namespace ui;
 
+static juce::StringArray micIcons (const mics::MicType& m) // tipo y patrón polar
+{
+    juce::StringArray a { "micro/" + juce::String::fromUTF8 (m.type), "polar/" + juce::String::fromUTF8 (m.pattern) }; look::addIcon (a[0], mics::typeIcon (juce::String::fromUTF8 (m.type))); look::addIcon (a[1], mics::patternIcon (juce::String::fromUTF8 (m.pattern))); return a;
+}
+static juce::String micName (const mics::MicType& m) { return tr (m.type) + u (" · ") + tr (m.pattern); }
+
 MatizView::MatizView (MatizProcessor& shown, MatizEditor& ed)
     : graph (shown), p (shown), editor (ed),
       character ({ tr ("Limpio"), tr ("Sutil"), tr ("Cálido") }, tr ("Saturación de todo el EQ. Sutil: armónicos impares. Cálido: también pares.")),
@@ -370,7 +376,7 @@ MatizView::MatizView (MatizProcessor& shown, MatizEditor& ed)
     noteLayer.draw = [this] (juce::Graphics& g) { if (note.isEmpty()) return; const auto r = noteLayer.getLocalBounds().toFloat(); g.setColour (colours::ivory); g.fillRoundedRectangle (r, 16); g.setColour (colours::bg); g.setFont (font (12.5f, true)); g.drawText (note, r, juce::Justification::centred); };
     for (auto* c : std::initializer_list<juce::Component*> { &graph, &presets, &undo, &redo, &ab, &copyAb, &tracks, &bypass, &sketchB, &matchB, &holeB, &adaptB, &viewB, &sizeB, &langB, &phaseB, &prevB, &nextB, &autoB, &invertB, &character, &drive, &scale, &output, &balance }) addAndMakeVisible (c);
     addChildComponent (resetB); addChildComponent (cardLayer); addChildComponent (noteLayer);
-    for (auto* c : std::initializer_list<juce::Component*> { &on, &remove, &zone, &delta, &shape, &place, &freq, &gain, &q, &slope, &mode, &range, &meter, &measureB, &relative, &below, &ext, &freeB, &react, &attack, &release, &density, &scLow, &scHigh, &applyB, &laterB, &closeB, &intensity, &ownB, &starB }) addChildComponent (c);
+    for (auto* c : std::initializer_list<juce::Component*> { &on, &remove, &zone, &delta, &shape, &place, &freq, &gain, &q, &slope, &mode, &range, &meter, &measureB, &relative, &below, &ext, &freeB, &react, &attack, &release, &density, &scLow, &scHigh, &applyB, &laterB, &closeB, &cardResetB, &intensity, &ownB, &starB, &micB }) addChildComponent (c);
 
     character.attach (p.getState(), ParamIDs::character);
     for (auto* k : { &drive, &scale, &output, &balance, &scLow, &scHigh }) k->setHorizontal();
@@ -386,6 +392,12 @@ MatizView::MatizView (MatizProcessor& shown, MatizEditor& ed)
     button (viewB, tr ("Vista"), tr ("Escala, analizador y teclado de notas."), [this] { viewMenu(); });
     button (sizeB, "100 %", tr ("Tamaño de la ventana, de 50 % a 200 %. También arrastrando la esquina."), [this] { sizeMenu(); }); button (langB, juce::String (lang::info (lang::current()).code).toUpperCase(), tr ("Idioma"), [this] { langMenu(); });
     button (resetB, tr ("Restablecer"), tr ("Quita lo que ha puesto Adaptar y deja tus bandas como estaban."), [this] { graph.select ({}); if (p.resetAdvice() > 0) message (tr ("Quitado lo que puso Adaptar. Con Deshacer vuelve.")); });
+    button (cardResetB, tr ("Restablecer"), {}, [this]
+    {
+        if (adaptCard) { if (p.resetAdvice() > 0) { p.adapt (false); message (tr ("Quitado lo que puso Adaptar. Con Deshacer vuelve.")); } } // con lo ya oído, propone de nuevo
+        else if (p.resetRoom() > 0) message (tr ("Quitado lo que puso Hacer hueco. Con Deshacer vuelve."));
+        chosen.assign ((size_t) cardCount(), true); layoutUnmask();
+    });
     button (sketchB, tr ("Dibujar"), tr ("Dibuja la curva de un trazo y Matiz la convierte en bandas."), [this] { graph.sketching = sketchB.getToggleState(); }); sketchB.setClickingTogglesState (true); graph.onSketchDone = [this] { sketchB.setToggleState (false, juce::dontSendNotification); };
     button (matchB, tr ("Igualar"), tr ("Acerca el tono de esta pista al de una referencia: un archivo, la cadena lateral u otra pista."), [this] { matchMenu(); });
     button (holeB, tr ("Hacer hueco"), tr ("Escucha la pista de la cadena lateral (por ejemplo la voz) y propone bandas dinámicas para que esta no la tape."), [this] { openCard (! holeOpen || adaptCard, false); });
@@ -410,7 +422,7 @@ MatizView::MatizView (MatizProcessor& shown, MatizEditor& ed)
     });
     button (laterB, tr ("Buscar otra vez"), tr ("Vuelve a escuchar, contando con las bandas que ya hay."), [this] { if (adaptCard) p.adapt (true); else p.searchAgain(); chosen.clear(); graph.ghosts.clear(); layoutUnmask(); }); button (closeB, tr ("Ocultar"), tr ("Cierra sin aplicar nada."), [this] { openCard (false, adaptCard); });
     using look::dress; dress (undo, "undo", true); dress (redo, "redo", true); dress (prevB, "left", true); dress (nextB, "right", true); dress (copyAb, "copy", true); dress (bypass, "power", true, "power"); dress (on, "power", true);
-    dress (tracks, "tracks"); dress (viewB, "view"); dress (sizeB, "size"); dress (langB, "globe"); dress (phaseB, "clock"); dress (resetB, "reset"); dress (zone, "ear"); dress (delta, "change", true); dress (remove, "trash", true); dress (ext, "chain"); dress (applyB, "check", false, "go"); look::setPair (ab, p.getSlot());
+    dress (tracks, "tracks"); dress (viewB, "view"); dress (sizeB, "size"); dress (langB, "globe"); dress (phaseB, "clock"); dress (resetB, "reset"); dress (cardResetB, "reset"); dress (zone, "ear"); dress (delta, "change", true); dress (remove, "trash", true); dress (ext, "chain"); dress (applyB, "check", false, "go"); look::setPair (ab, p.getSlot());
     look::dressHelper (adaptB, "wand", tr ("EQ para esta pista"), hueFor (500)); look::dressHelper (holeB, "room", tr ("Que se oiga la otra"), hueFor (2500)); look::dressHelper (matchB, "match", tr ("Copiar un sonido"), hueFor (7000)); look::dressHelper (sketchB, "pen", tr ("Traza tu curva"), hueFor (160));
     intensity.selected = 1; intensity.onEdit = [this] (int i)
     {
@@ -420,6 +432,8 @@ MatizView::MatizView (MatizProcessor& shown, MatizEditor& ed)
         chosen.assign ((size_t) cardCount(), true); layoutUnmask();
     };
     button (ownB, {}, {}, [this] { kindMenu (ownB, false); }); button (starB, {}, tr ("Qué suena en la pista de la cadena lateral, la que debe destacar. Se le hace sitio donde mejor se la entiende."), [this] { kindMenu (starB, true); });
+
+    button (micB, {}, tr ("Con qué micro se ha grabado. Ayuda a interpretar lo que se oye; no cambia nada por sí solo."), [this] { micMenu(); });
 
     // Lo que se toca en el panel vale para todas las bandas seleccionadas
     const auto ratio = [this] (BandField f, float lo, float hi) { return [this, f, lo, hi] (double a, double b) { if (a > 0) forOthers ([&] (int k) { p.setBand (k, f, juce::jlimit (lo, hi, (float) (p.getBand (k, f) * b / a))); }); }; };
@@ -481,7 +495,7 @@ void MatizView::tick()
         const auto col = hueFor (x.freq); for (auto* k : { &freq, &gain, &q, &slope, &range, &attack, &release, &density }) k->setAccent (col); for (auto* s : { &place, &mode, &react }) if (s->accent != col) { s->accent = col; s->repaint(); } if (shape.accent != col) { shape.accent = col; shape.repaint(); } meter.accent = col;
         set (ext, x.external && ! p.getEngine().scActive.load() ? tr ("Lateral: sin señal") : tr ("Oye la lateral"));
     }
-    set (sizeB, juce::String (editor.percent()) + " %"); resetB.setVisible (p.canResetAdvice());
+    set (sizeB, juce::String (editor.percent()) + " %"); resetB.setVisible (! holeOpen && p.canResetAdvice()); cardResetB.setEnabled (adaptCard ? p.canResetAdvice() : p.canResetRoom());
     if (noteTicks > 0 && --noteTicks == 0) { note.clear(); noteLayer.setVisible (false); }
     if (holeOpen) { if ((int) rows.size() != n || applyB.isVisible() != cardReady()) layoutUnmask(); cardLayer.repaint(); }
     if (p.getPresetVersion() != seenPreset) { seenPreset = p.getPresetVersion(); userSelected = -1; rebuildPresets(); presets.setSelectedId (p.getCurrentProgram() + 1, juce::dontSendNotification); graph.select ({}); }
@@ -513,18 +527,23 @@ void MatizView::openCard (bool open, bool adapt)
     holeOpen = open; adaptCard = adapt; graph.ghosts.clear(); chosen.clear(); if (open) chosen.assign ((size_t) cardCount(), true); layoutUnmask();
 }
 
-static juce::String zoneName (double hz) { return tr (hz < 120 ? "los graves" : hz < 350 ? "el cuerpo" : hz < 800 ? "la zona de caja" : hz < 1800 ? "los medios" : hz < 5000 ? "la presencia" : hz < 10000 ? "los agudos y las eses" : "el aire"); }
-static juce::String adviceText (const Advice& a)
+// Los mismos nombres que se ven en la gráfica
+static juce::String adviceText (const Advice& a, bool voice)
 {
-    const juce::String n (juce::roundToInt (a.amount));
+    const juce::String n (juce::roundToInt (a.amount)); const auto& at = look::zoneAt (a.band.freq); auto zone = tr (at.name); if (voice && a.band.freq >= 5000 && a.band.freq < 10000) zone << " (" << tr ("eses") << ")";
     switch (a.why)
     {
         case Advice::Why::rumble: return tr ("ruido grave por debajo de la pista");
-        case Advice::Why::excess: return tr ("{1}: unos {2} dB de más casi siempre", zoneName (a.band.freq), n);
-        case Advice::Why::jumps:  return tr ("{1}: solo salta a ratos, actúa el {2} % del tiempo", zoneName (a.band.freq), n);
-        default: return a.band.shape == Shape::lowShelf ? (a.amount < 0 ? tr ("menos peso en los graves") : tr ("más peso en los graves")) : (a.amount < 0 ? tr ("menos brillo") : tr ("más brillo"));
+        case Advice::Why::excess: return tr ("{1}: unos {2} dB de más casi siempre", zone, n);
+        case Advice::Why::jumps:  return tr ("{1}: solo salta a ratos, actúa el {2} % del tiempo", zone, n);
+        default: break;
     }
+    // Un estante mueve su zona y todo lo que queda hasta el extremo
+    const auto& end = a.band.shape == Shape::lowShelf ? look::zones().front() : look::zones().back(); const auto from = tr (at.name), to = tr (end.name); const auto span = &at == &end ? from : a.band.shape == Shape::lowShelf ? to + u (" → ") + from : from + u (" → ") + to;
+    return tr (a.amount < 0 ? "{1}: sobra un poco en conjunto" : "{1}: falta un poco en conjunto", span);
 }
+
+static juce::String micText (Advice::Mic m) { return m == Advice::Mic::near ? tr ("Tu micro engorda los graves de cerca") : m == Advice::Mic::dark ? tr ("Tu micro recoge menos agudos") : m == Advice::Mic::harsh ? tr ("Tu micro suele destacar aquí") : juce::String(); }
 
 juce::String MatizView::adaptText() const
 {
@@ -540,6 +559,7 @@ void MatizView::nameKinds()
 {
     const auto name = [] (const Instrument* k) { return k != nullptr ? tr (k->name) : tr ("sin indicar"); };
     ownB.setButtonText ((adaptCard ? (p.adapter.kind != nullptr ? tr (p.adapter.kind->name) : tr ("Su propio tono")) : tr ("Esta: {1}", name (p.unmasker.own))) + u (" ▾")); starB.setButtonText (tr ("Destaca: {1}", name (p.unmasker.star)) + u (" ▾"));
+    if (p.micIndex >= 0) { const auto& m = mics::all()[(size_t) p.micIndex]; look::dress (micB, micIcons (m)[1].toRawUTF8()); micB.setButtonText (tr (m.type) + u (" ▾")); } else { look::dress (micB, "mic"); micB.setButtonText (tr ("Micro sin indicar") + u (" ▾")); }
     ownB.setTooltip (adaptCard ? tr ("Di qué suena en esta pista y la propuesta se ajusta a ese instrumento. Su propio tono: solo corrige lo que sobra.") : tr ("Qué suena en esta pista, la que cede. Se respeta su cuerpo."));
 }
 
@@ -548,9 +568,8 @@ void MatizView::kindMenu (juce::TextButton& from, bool star)
     juce::PopupMenu m, sub; const juce::Component::SafePointer<MatizView> s (this); const auto* now = star ? p.unmasker.star : p.unmasker.own; const char* group = "";
     const auto pick = [s, star] (const Instrument* k)
     {
-        if (s == nullptr) return; s->p.setKind (star, k); auto& a = s->p.adapter; auto& h = s->p.unmasker; // con lo ya oído basta para volver a calcular
-        if (s->adaptCard) { if (a.getState() == Adapter::State::ready || a.getState() == Adapter::State::nothing) a.analyse(); } else if (! s->p.unmaskDone && (h.getState() == Unmasker::State::ready || h.getState() == Unmasker::State::nothing)) h.analyse();
-        s->chosen.assign ((size_t) s->cardCount(), true); s->layoutUnmask();
+        if (s == nullptr) return; s->p.setKind (star, k);
+        s->analyseAgain();
     };
     m.addItem (adaptCard ? tr ("Su propio tono") : tr ("sin indicar"), true, now == nullptr, [pick] { pick (nullptr); }); m.addSeparator(); bool inside = false;
     const auto close = [&] { if (sub.getNumItems() > 0) m.addSubMenu (tr (group), sub, true, nullptr, inside); sub = {}; inside = false; };
@@ -562,10 +581,23 @@ void MatizView::kindMenu (juce::TextButton& from, bool star)
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (from).withParentComponent (menuParent()));
 }
 
+void MatizView::analyseAgain() // con lo ya oído basta para volver a calcular
+{
+    auto& a = p.adapter; auto& h = p.unmasker; if (adaptCard) { if (a.getState() == Adapter::State::ready || a.getState() == Adapter::State::nothing) a.analyse(); } else if (! p.unmaskDone && (h.getState() == Unmasker::State::ready || h.getState() == Unmasker::State::nothing)) h.analyse();
+    chosen.assign ((size_t) cardCount(), true); layoutUnmask();
+}
+
+void MatizView::micMenu()
+{
+    juce::PopupMenu m; const juce::Component::SafePointer<MatizView> s (this); const auto pick = [s] (int i) { return [s, i] { if (s != nullptr) { s->p.setMic (i); s->analyseAgain(); } }; };
+    m.addItem (tr ("Micro sin indicar"), true, p.micIndex < 0, pick (-1)); m.addSeparator(); const auto& all = mics::all(); for (int i = 0; i < (int) all.size(); ++i) look::IconItem::add (m, micName (all[(size_t) i]), micIcons (all[(size_t) i]), i + 1, p.micIndex == i, pick (i));
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (micB).withParentComponent (menuParent()));
+}
+
 void MatizView::layoutUnmask()
 {
-    const bool ready = holeOpen && cardReady(); ownB.setVisible (holeOpen); starB.setVisible (holeOpen && ! adaptCard); nameKinds(); laterB.setButtonText (adaptCard ? tr ("Escuchar otra vez") : tr ("Buscar otra vez")); applyB.setVisible (ready); intensity.setVisible (ready); laterB.setVisible (holeOpen); closeB.setVisible (holeOpen); cardLayer.setVisible (holeOpen); cardLayer.toFront (false);
-    if (holeOpen) for (auto* c : std::initializer_list<juce::Component*> { &applyB, &laterB, &closeB, &intensity, &ownB, &starB }) c->toFront (false);
+    const bool ready = holeOpen && cardReady(); ownB.setVisible (holeOpen); starB.setVisible (holeOpen && ! adaptCard); micB.setVisible (holeOpen && adaptCard); nameKinds(); laterB.setButtonText (adaptCard ? tr ("Escuchar otra vez") : tr ("Buscar otra vez")); applyB.setVisible (ready); intensity.setVisible (ready); laterB.setVisible (holeOpen); closeB.setVisible (holeOpen); cardResetB.setVisible (holeOpen); cardResetB.setEnabled (adaptCard ? p.canResetAdvice() : p.canResetRoom()); cardResetB.setTooltip (adaptCard ? tr ("Quita lo que ha puesto Adaptar y deja tus bandas como estaban.") : tr ("Quita lo que ha puesto Hacer hueco y deja tus bandas como estaban.")); cardLayer.setVisible (holeOpen); cardLayer.toFront (false);
+    if (holeOpen) for (auto* c : std::initializer_list<juce::Component*> { &applyB, &laterB, &closeB, &cardResetB, &intensity, &ownB, &starB, &micB }) c->toFront (false);
     resized(); repaint();
 }
 
@@ -610,7 +642,7 @@ void MatizView::resized()
     character.setBounds (704, 720, 152, 30); x = 860; for (auto* k : { &drive, &scale, &balance, &output }) { k->setBounds (x, 711, 68, 49); x += 69; } autoB.setBounds (1140, 711, 74, 24); invertB.setBounds (1140, 737, 74, 24);
     const int n = holeOpen ? cardCount() : 0; card = holeOpen ? juce::Rectangle<int> (16, 498, 1208, 196) : juce::Rectangle<int>();
     rows.clear(); for (int i = 0; i < n; ++i) rows.push_back ({ card.getX() + 560, card.getY() + (n > 4 ? 8 + i * 37 : 14 + i * 43), card.getWidth() - 576, n > 4 ? 33 : 38 });
-    auto foot = card.reduced (16).removeFromLeft (500).removeFromBottom (30); ownB.setBounds (foot.getX(), foot.getY() - 42, adaptCard ? 268 : 172, 30); starB.setBounds (foot.getX() + 178, foot.getY() - 42, 172, 30); intensity.setBounds (foot.getX() + (adaptCard ? 276 : 356), foot.getY() - 42, adaptCard ? 226 : 170, 30); if (n > 0) { applyB.setBounds (foot.removeFromLeft (120)); foot.removeFromLeft (8); } laterB.setBounds (foot.removeFromLeft (150)); foot.removeFromLeft (8); closeB.setBounds (foot.removeFromLeft (90)); cardLayer.setBounds (card);
+    auto foot = card.reduced (16).removeFromLeft (500).removeFromBottom (30); ownB.setBounds (foot.getX(), foot.getY() - 42, adaptCard ? 160 : 172, 30); micB.setBounds (foot.getX() + 166, foot.getY() - 42, 186, 30); starB.setBounds (foot.getX() + 178, foot.getY() - 42, 172, 30); intensity.setBounds (foot.getX() + (adaptCard ? 358 : 356), foot.getY() - 42, 170, 30); if (n > 0) { applyB.setBounds (foot.removeFromLeft (120)); foot.removeFromLeft (8); } laterB.setBounds (foot.removeFromLeft (142)); foot.removeFromLeft (8); cardResetB.setBounds (foot.removeFromLeft (130)); foot.removeFromLeft (8); closeB.setBounds (foot.removeFromLeft (84)); cardLayer.setBounds (card);
 }
 
 void MatizView::paintCard (juce::Graphics& g)
@@ -623,7 +655,9 @@ void MatizView::paintCard (juce::Graphics& g)
         const auto r = rows[i].translated (-card.getX(), -card.getY()); const auto q = cardBand ((int) i); look::drawWell (g, r.toFloat(), 7);
         const auto box = juce::Rectangle<float> (15, 15).withCentre ({ (float) r.getX() + 16, (float) r.getCentreY() }); g.setColour (colours::side); if (chosen[i]) { g.fillRoundedRectangle (box, 4); g.setColour (colours::bg); g.setFont (font (11, true)); g.drawText (juce::String ((int) i + 1), box, juce::Justification::centred); } else g.drawRoundedRectangle (box, 4, 1.2f);
         g.setColour (chosen[i] ? colours::text : colours::dim); g.setFont (font (12, true)); g.drawText (hzText (q.freq), r.getX() + 40, r.getY(), 90, r.getHeight(), juce::Justification::centredLeft); g.drawText (! hasGain (q.shape) ? tr ("corte") : adaptCard && q.range != 0 ? tr ("hasta {1}", signedDb (q.range)) : signedDb (q.range != 0 ? q.range : q.gain), r.getX() + 130, r.getY(), 110, r.getHeight(), juce::Justification::centredLeft);
-        g.setFont (font (12)); g.setColour (colours::muted); g.drawText (adaptCard ? adviceText (p.adapter.advice[i]) : tr ("la otra pista queda tapada el {1} % del tiempo → {2} %", juce::roundToInt (p.unmasker.proposals[i].maskedBefore), juce::roundToInt (p.unmasker.proposals[i].maskedAfter)), r.withTrimmedLeft (250), juce::Justification::centredLeft);
+        g.setFont (font (12)); g.setColour (colours::muted); const auto why = adaptCard ? micText (p.adapter.advice[i].mic) : juce::String(); auto cell = r.withTrimmedLeft (250);
+        if (why.isNotEmpty()) { cell = cell.withSizeKeepingCentre (cell.getWidth(), 30); g.setColour (colours::ivory); g.setFont (font (10.5f)); g.drawText (why, cell.removeFromBottom (14), juce::Justification::centredLeft); g.setFont (font (12)); g.setColour (colours::muted); }
+        g.drawText (adaptCard ? adviceText (p.adapter.advice[i], p.adapter.kind != nullptr && juce::String (p.adapter.kind->group) == "Voces") : tr ("la otra pista queda tapada el {1} % del tiempo → {2} %", juce::roundToInt (p.unmasker.proposals[i].maskedBefore), juce::roundToInt (p.unmasker.proposals[i].maskedAfter)), cell, juce::Justification::centredLeft);
     }
 }
 
@@ -722,7 +756,7 @@ void MatizView::rebuildPresets()
     presetOrder = { 1 }; presets.clear (juce::dontSendNotification); presets.addItem (p.getProgramName (0), 1);
     { // Un submenú por tipo de pista; el número de cada preset no cambia
         juce::StringArray groups; for (int i = 1; i < p.getNumPrograms(); ++i) groups.addIfNotAlreadyThere (p.getProgramGroup (i));
-        for (auto& name : groups) { juce::PopupMenu sub; for (int i = 1; i < p.getNumPrograms(); ++i) if (p.getProgramGroup (i) == name) { sub.addItem (i + 1, p.getProgramName (i)); presetOrder.push_back (i + 1); } presets.getRootMenu()->addSubMenu (name, sub); }
+        for (auto& name : groups) { juce::PopupMenu sub; for (int i = 1; i < p.getNumPrograms(); ++i) if (p.getProgramGroup (i) == name) { if (const auto* mic = MatizProcessor::micPreset (i)) look::IconItem::add (sub, p.getProgramName (i), micIcons (*mic), i + 1); else sub.addItem (i + 1, p.getProgramName (i)); presetOrder.push_back (i + 1); } presets.getRootMenu()->addSubMenu (name, sub); }
     }
     userFiles = MatizProcessor::getUserPresets(); if (! userFiles.isEmpty()) { presets.addSeparator(); presets.addSectionHeading (tr ("Mis presets")); for (int i = 0; i < userFiles.size(); ++i) { presets.addItem (userFiles[i].getFileNameWithoutExtension(), userBase + i); presetOrder.push_back (userBase + i); } }
     presets.addSeparator(); presets.addItem (tr ("Guardar ajustes actuales…"), saveId); if (juce::isPositiveAndBelow (userSelected, userFiles.size())) presets.addItem (tr ("Mover a la papelera «{1}»", userFiles[userSelected].getFileNameWithoutExtension()), deleteId);

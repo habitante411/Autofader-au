@@ -53,9 +53,9 @@ inline juce::FontOptions font (float size, bool bold = false) { juce::SharedReso
 inline float widthOf (const juce::String& t, float size, bool bold = true) { return juce::GlyphArrangement::getStringWidth (font (size, bold), t); }
 
 //============================================================================== Iconos (24 x 24, de trazo)
-inline const juce::Path& icon (const juce::String& name)
+inline std::map<juce::String, juce::Path>& icons()
 {
-    static const std::map<juce::String, juce::Path> all = []
+    static std::map<juce::String, juce::Path> all = []
     {
         std::map<juce::String, juce::Path> m; const auto add = [&m] (const char* n, const char* d) { m[n] = juce::Drawable::parseSVGPath (d); };
         add ("undo", "M9 14 L4 9 L9 4 M4 9 H14 A6 6 0 0 1 14 21 H11"); add ("redo", "M15 14 L20 9 L15 4 M20 9 H10 A6 6 0 0 0 10 21 H13");
@@ -69,8 +69,10 @@ inline const juce::Path& icon (const juce::String& name)
         add ("copy", "M9 9 H20 V20 H9 Z M5 15 H4 V4 H15 V5"); add ("change", "M12 4 V13 M7.5 8.5 H16.5 M7.5 18 H16.5"); add ("check", "M5 13 L10 18 L19 7"); add ("close", "M6 6 L18 18 M18 6 L6 18"); add ("play", "M7 4 L19 12 L7 20 Z");
         add ("clock", "M12 3 A9 9 0 1 0 12 21 A9 9 0 0 0 12 3 M12 7 V12 L15.5 14"); add ("flip", "M4 12 C7 3 9 3 12 12 S17 21 20 12"); return m;
     }();
-    static const juce::Path none; const auto i = all.find (name); return i == all.end() ? none : i->second;
+    return all;
 }
+inline const juce::Path& icon (const juce::String& name) { static const juce::Path none; const auto i = icons().find (name); return i == icons().end() ? none : i->second; }
+inline void addIcon (const juce::String& name, const juce::Path& p) { icons().emplace (name, p); }
 inline void drawIcon (juce::Graphics& g, const juce::String& name, juce::Rectangle<float> r, juce::Colour c, float weight = 1.8f)
 {
     const float s = juce::jmin (r.getWidth(), r.getHeight()) / 24; const auto at = juce::AffineTransform::scale (s).translated (r.getCentreX() - 12 * s, r.getCentreY() - 12 * s);
@@ -256,6 +258,23 @@ public:
     }
 private:
     juce::SharedResourcePointer<Fonts> fonts;
+};
+
+//============================================================================== Línea de menú con iconos delante
+class IconItem : public juce::PopupMenu::CustomComponent
+{
+public:
+    IconItem (juce::String t, juce::StringArray i) : text (std::move (t)), names (std::move (i)) {}
+    static void add (juce::PopupMenu& m, const juce::String& text, juce::StringArray icons, int id, bool ticked = false, std::function<void()> action = {}) { juce::PopupMenu::Item i (text); i.itemID = id; i.isTicked = ticked; i.action = std::move (action); i.customComponent = new IconItem (text, std::move (icons)); m.addItem (std::move (i)); }
+    void getIdealSize (int& w, int& h) override { w = 44 + 26 * names.size() + juce::roundToInt (widthOf (text, 13, false)); h = 27; }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat(); const bool hot = isItemHighlighted(); const auto& t = theme(); if (hot) { g.setColour (t.ivory); g.fillRect (r.reduced (1, 0)); } const auto col = hot ? juce::Colour (0xff1d180d) : t.text;
+        const auto tick = r.removeFromLeft (24).withSizeKeepingCentre (13, 13); if (const auto* i = getItem(); i != nullptr && i->isTicked) drawIcon (g, "check", tick, col, 2.4f);
+        for (auto& n : names) drawIcon (g, n, r.removeFromLeft (26).withSizeKeepingCentre (19, 19), hot ? col : t.ivory, 1.6f); g.setColour (col); g.setFont (font (13)); g.drawText (text, r.withTrimmedLeft (6), juce::Justification::centredLeft);
+    }
+private:
+    juce::String text; juce::StringArray names;
 };
 
 //============================================================================== Mando con nombre y valor

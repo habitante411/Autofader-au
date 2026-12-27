@@ -2,6 +2,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
+#include "shared/MicTypes.h"
 #include "dsp/Adapt.h"
 #include "shared/Lang.h"
 #include <bitset>
@@ -72,7 +73,7 @@ public:
 
     int  getSlot() const noexcept { return slot; }
     void switchSlot();
-    void copyToOtherSlot() { otherSlot = snapshot(); otherAdapted = adapted; }
+    void copyToOtherSlot() { otherSlot = snapshot(); otherAdapted = adapted; otherRoomed = roomed; }
     void undo(); void redo();
     bool canUndo() const noexcept { return historyPos > 0; }
     bool canRedo() const noexcept { return historyPos + 1 < (int) history.size(); }
@@ -95,16 +96,19 @@ public:
 
     // Ayudas (hilo de mensajes)
     matiz::Unmasker unmasker; bool unmaskDone = false;
-    void searchAgain() { unmasker.restart(); unmaskDone = false; }
+    void searchAgain() { unmasker.restart(); unmaskDone = roomReset = false; }
     int  applyProposals (const std::vector<matiz::Proposal>&);
     // Adaptar: EQ propuesta para lo que suena en esta pista
     matiz::Adapter adapter;
     void setKind (bool star, const matiz::Instrument* k) { if (star) unmasker.star = k; else unmasker.own = adapter.kind = k; } // qué suena en esta pista y en la que debe destacar
+    int micIndex = -1; void setMic (int i); // con qué micro se grabó, en mics::all(); -1: sin indicar
     void adapt (bool fromScratch);
     int  applyAdvice (const std::vector<matiz::Advice>&);
-    bool canResetAdvice() const; int resetAdvice(); // Restablecer: quita solo lo que puso Adaptar y no toca las demás bandas
+    // Restablecer: quita solo lo que puso Adaptar y no toca las demás bandas. Lo mismo con Hacer hueco.
+    bool canResetAdvice() const { return anyPlaced (adapted); } int resetAdvice() { return removePlaced (adapted); }
+    bool canResetRoom() const { return anyPlaced (roomed); } int resetRoom();
     int  fitThresholds(); // lleva los umbrales relativos a esta pista; cuántos, o -1 si aún no ha oído bastante
-    juce::String getProgramGroup (int) const; juce::String getProgramTip (int) const;
+    static const mics::MicType* micPreset (int); juce::String getProgramGroup (int) const; juce::String getProgramTip (int) const;
     bool sidechainOn() const noexcept { return scBus.load(); }
     Spectrum input, post, side; bool frozen = false; float speed = 0.5f;
     enum class Reference { sidechain, file, track };
@@ -140,7 +144,9 @@ private:
     std::atomic<bool> prepared { false }, scBus { false };
     std::atomic<int> livePhase { 0 }, liveRes { 1 };
     int currentProgram = 0, slot = 0, number = 0;
-    bool isAdapted (int) const; std::bitset<matiz::kBands> adapted, otherAdapted; // qué bandas puso Adaptar, en este juego y en el otro
+    // Qué bandas puso Adaptar y cuáles Hacer hueco, en este juego y en el otro
+    using Marks = std::bitset<matiz::kBands>; Marks adapted, otherAdapted, roomed, otherRoomed; bool roomReset = false;
+    bool isPlaced (const Marks&, int) const; bool anyPlaced (const Marks&) const; int removePlaced (const Marks&);
     Snapshot otherSlot; std::vector<Snapshot> history; int historyPos = -1;
     std::atomic<int> gestures { 0 }; std::atomic<bool> edited { false };
     std::atomic<int> presetVersion { 0 };
