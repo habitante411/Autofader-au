@@ -4,6 +4,7 @@
 #include "dsp/Engine.h"    // motor de Matiz
 #include "dsp/Diagnose.h"
 #include "dsp/LevelMatch.h"
+#include "dsp/Zones.h"
 #include "shared/MicTypes.h" // de Matiz
 
 namespace go
@@ -24,7 +25,7 @@ public:
 
     void prepareToPlay (double, int) override;
     void releaseResources() override {}
-    void reset() override { engine.clear(); match.clear(); }
+    void reset() override { engine.clear(); match.clear(); listen.clear(); }
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     using juce::AudioProcessor::processBlock;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -62,7 +63,17 @@ public:
     Fix getFix (int p) const { const juce::SpinLock::ScopedLockType l (fixLock); return fixes[(size_t) p]; }
     std::vector<Band> activeBands() const; // tal y como suenan, para la gráfica
     float movement (int slot) const { return engine.uiDyn[(size_t) slot].load(); }
-    static int slotOf (int p, int b) { return p * 2 + b; }
+    static constexpr int slotOf (int p, int b) { return p * 2 + b; }
+    // Zonas: el volumen se suma a las correcciones; Solo y Mute son para escuchar, así que ni se guardan ni entran en el bounce
+    static juce::String zoneId (int z) { return "z" + juce::String (z + 1); }
+    static juce::String zoneOnId (int z) { return zoneId (z) + "on"; }
+    float zoneGain (int z) const { return zoneGains[(size_t) z]->load(); }
+    bool zoneOn (int z) const { return zoneOns[(size_t) z]->load() > 0.5f; }
+    Band zoneNow (int z) const { return zoneBand (z, zoneOn (z) ? zoneGain (z) : 0); }
+    std::array<std::atomic<bool>, kZones> solo {}, mute {};
+    std::array<bool, kZones> audible() const;
+    bool partial() const { for (bool a : audible()) if (! a) return true; return false; }
+    void hearAll() { for (int z = 0; z < kZones; ++z) solo[(size_t) z] = mute[(size_t) z] = false; }
     juce::String mic; // tipo de micro y patrón: solo cambia los consejos
     bool isVoice() const { return state.getRawParameterValue ("source")->load() < 0.5f; }
 
@@ -82,8 +93,8 @@ private:
     void spectrum (std::array<float, kPoints>&, const std::vector<float>& ring, double seconds);
 
     juce::AudioProcessorValueTreeState state;
-    std::array<std::atomic<float>*, kProblems> amounts {}; std::atomic<float>*output = nullptr, *bypass = nullptr;
-    matiz::Engine engine; LevelMatch match; Diagnosis diagnosis;
+    std::array<std::atomic<float>*, kProblems> amounts {}; std::array<std::atomic<float>*, kZones> zoneGains {}, zoneOns {}; std::atomic<float>*output = nullptr, *bypass = nullptr;
+    matiz::Engine engine; LevelMatch match; ZoneListen listen; Diagnosis diagnosis;
     std::array<Fix, kProblems> fixes, live; mutable juce::SpinLock fixLock;
     std::array<bool, kProblems> pending {}; bool searching = false, nothing = false, news = false; int program = 0;
     std::atomic<bool> prepared { false }, fresh { false }; double rate = 48000, diagnosisRate = 0;

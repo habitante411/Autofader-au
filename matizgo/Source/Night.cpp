@@ -13,19 +13,24 @@ void drawIcon (juce::Graphics& g, const char* path, juce::Rectangle<float> box, 
     const float s = box.getWidth() / 24; auto p = juce::Drawable::parseSVGPath (path); p.applyTransform (juce::AffineTransform::scale (s).translated (box.getX(), box.getY()));
     g.setColour (c); g.strokePath (p, juce::PathStrokeType (stroke * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
-void drawPanel (juce::Graphics& g, juce::Rectangle<float> r, float radius, bool solid)
+void drawPanel (juce::Graphics& g, juce::Rectangle<float> r, float radius)
 {
     for (int i = 6; i > 0; --i) { g.setColour (juce::Colours::black.withAlpha (0.055f)); g.fillRoundedRectangle (r.expanded ((float) i * 2.2f).translated (0, 5), radius + (float) i * 2.2f); }
-    g.setColour (solid ? panel.withAlpha (1.0f) : panel); g.fillRoundedRectangle (r, radius); g.setColour (edge); g.drawRoundedRectangle (r.reduced (0.5f), radius, 1);
+    g.setColour (panel); g.fillRoundedRectangle (r, radius); g.setColour (edge); g.drawRoundedRectangle (r.reduced (0.5f), radius, 1);
     juce::Graphics::ScopedSaveState keep (g); g.reduceClipRegion (r.withHeight (radius).toNearestInt()); g.setColour (juce::Colours::white.withAlpha (0.07f)); g.drawRoundedRectangle (r.reduced (1).withTrimmedBottom (-4), radius, 1); // filo de luz arriba
 }
+static juce::TextLayout layout (const juce::String& t, float size, float width, juce::Colour c, Weight w, juce::Justification j)
+{
+    juce::AttributedString a; a.setJustification (j); a.setWordWrap (juce::AttributedString::byWord); a.setLineSpacing (2.5f); a.append (t, font (size, w), c); juce::TextLayout l; l.createLayout (a, width); return l;
+}
+float heightOf (const juce::String& t, float size, float width, Weight w) { return t.isEmpty() ? 0 : layout (t, size, width, ink, w, juce::Justification::topLeft).getHeight(); }
 float drawBlock (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& t, float size, juce::Colour c, Weight w, juce::Justification j)
 {
-    const auto words = juce::StringArray::fromTokens (t, " ", {}); const auto cut = [&] (float s) { for (const auto& x : words) if (widthOf (font (s, w), x) > r.getWidth() && widthOf (font (size - 3, w), x) <= r.getWidth()) return true; return false; }; // antes encoger que partir una palabra
+    const auto words = juce::StringArray::fromTokens (t, " ", {}); const auto cut = [&] (float s) { for (const auto& x : words) if (x.length() < 16 && widthOf (font (s, w), x) > r.getWidth() && widthOf (font (size - 3, w), x) <= r.getWidth()) return true; return false; }; // antes encoger que partir una palabra
     for (float s = size;; s -= 0.5f)
     {
         if (s > size - 3 && cut (s)) continue;
-        juce::AttributedString a; a.setJustification (j); a.setWordWrap (juce::AttributedString::byWord); a.setLineSpacing (2.5f); a.append (t, font (s, w), c); juce::TextLayout l; l.createLayout (a, r.getWidth());
+        const auto l = layout (t, s, r.getWidth(), c, w, j);
         if (l.getHeight() > r.getHeight() && s > size - 3) continue; l.draw (g, r); return l.getHeight();
     }
 }
@@ -86,6 +91,8 @@ Bar::Bar() { setSliderStyle (juce::Slider::LinearHorizontal); setTextBoxStyle (j
 void Bar::paint (juce::Graphics& g)
 {
     const auto r = getLocalBounds().toFloat(); const float cy = r.getCentreY(), pos = getPositionOfValue (getValue()), rest = getPositionOfValue (juce::jlimit (getMinimum(), getMaximum(), 0.0)), x0 = getPositionOfValue (getMinimum()), x1 = getPositionOfValue (getMaximum());
-    g.setColour (juce::Colour (0x18ffffff)); g.fillRoundedRectangle (x0 - 3, cy - 3, x1 - x0 + 6, 6, 3); g.setColour (soft); g.fillRoundedRectangle (juce::jmin (pos, rest), cy - 3, std::abs (pos - rest), 6, 3); g.setColour (juce::Colours::white); g.fillEllipse (juce::Rectangle<float> (15, 15).withCentre ({ pos, cy }));
+    g.setColour (colour != soft ? colour.withAlpha (lit ? 0.38f : 0.12f) : juce::Colour (0x18ffffff)); g.fillRoundedRectangle (x0 - 3, cy - 3, x1 - x0 + 6, 6, 3); if (getMinimum() < 0) { g.setColour (juce::Colour (0x40ffffff)); g.fillRect (rest - 0.75f, cy - 6, 1.5f, 12.0f); } // el cero
+    g.setColour (lit ? colour : dim); g.fillRoundedRectangle (juce::jmin (pos, rest), cy - 3, std::abs (pos - rest), 6, 3); if (colour != soft) { g.setColour (lit ? colour : dim); g.fillEllipse (juce::Rectangle<float> (16, 16).withCentre ({ pos, cy })); }
+    g.setColour (lit ? juce::Colours::white : label); g.fillEllipse (juce::Rectangle<float> (colour != soft ? 10.0f : 15.0f, colour != soft ? 10.0f : 15.0f).withCentre ({ pos, cy }));
 }
 } // namespace go::night

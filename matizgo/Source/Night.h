@@ -21,11 +21,13 @@ inline float widthOf (const juce::Font& f, const juce::String& t) { return juce:
 namespace icon
 {
 constexpr const char *left = "m15 18-6-6 6-6", *right = "m9 18 6-6-6-6", *down = "m6 9 6 6 6-6", *power = "M12 3v9M18.4 6.6a9 9 0 1 1-12.8 0", *trash = "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13", *reset = "M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5",
-    *mic = "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3M6 11a6 6 0 0 0 12 0M12 17v4", *wand = "m4 20 11-11M14 4v3M20 10h-3M18.5 5.5 17 7M17 13l1.5 1.5M9 5l1 1", *check = "m6 12.5 4 4 8-9";
+    *mic = "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3M6 11a6 6 0 0 0 12 0M12 17v4", *wand = "m4 20 11-11M14 4v3M20 10h-3M18.5 5.5 17 7M17 13l1.5 1.5M9 5l1 1", *check = "m6 12.5 4 4 8-9", *updown = "M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4";
 }
 void drawIcon (juce::Graphics&, const char* path, juce::Rectangle<float>, juce::Colour, float stroke = 1.8f);
-void drawPanel (juce::Graphics&, juce::Rectangle<float>, float radius = 18, bool solid = false); // tarjeta flotante con su sombra
+void drawPanel (juce::Graphics&, juce::Rectangle<float>, float radius = 18); // tarjeta flotante con su sombra
 float drawBlock (juce::Graphics&, juce::Rectangle<float>, const juce::String&, float size, juce::Colour, Weight = Weight::medium, juce::Justification = juce::Justification::topLeft); // texto con saltos: encoge un poco si no cabe
+
+float heightOf (const juce::String&, float size, float width, Weight = Weight::medium); // lo que ocupa ese texto con saltos
 
 struct Look : juce::LookAndFeel_V4 // menús y ayudas emergentes
 {
@@ -70,6 +72,6 @@ class Bar : public juce::Slider // horizontal, fino
 public:
     Bar();
     void paint (juce::Graphics&) override;
-    int getPosition() const { return juce::roundToInt (getPositionOfValue (getValue())); }
+    juce::Colour colour = soft; bool lit = true;
 };
 } // namespace go::night

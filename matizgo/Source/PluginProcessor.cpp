@@ -53,6 +53,7 @@ Processor::Processor()
       state (*this, nullptr, "MatizGo", createLayout())
 {
     for (int p = 0; p < kProblems; ++p) { amounts[(size_t) p] = state.getRawParameterValue (amountId (p)); fixes[(size_t) p] = Diagnosis::general ((Problem) p); }
+    for (int z = 0; z < kZones; ++z) { zoneGains[(size_t) z] = state.getRawParameterValue (zoneId (z)); zoneOns[(size_t) z] = state.getRawParameterValue (zoneOnId (z)); }
     live = fixes; output = state.getRawParameterValue ("output"); bypass = state.getRawParameterValue ("bypass");
     before.fill (-120); after = before; fifoData.assign ((size_t) (2 << 16), 0);
     startTimerHz (30);
@@ -68,6 +69,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout Processor::createLayout()
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "output", 1 }, tr ("Volumen de salida"), NormalisableRange<float> (-12, 12, 0.1f), 0.0f, number (1).withLabel ("dB")));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "source", 1 }, tr ("Qué es"), StringArray { tr ("Voz"), tr ("Instrumento") }, 0, AudioParameterChoiceAttributes().withAutomatable (false)));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "bypass", 1 }, "Bypass", false));
+    for (int z = 0; z < kZones; ++z) // desde la 1.2: el 2 hace que Logic las ponga detrás de las que ya conoce
+    {
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { zoneId (z), 2 }, tr (zones[z].name), NormalisableRange<float> (-12, 12, 0.1f), 0.0f, number (1).withLabel ("dB")));
+        layout.add (std::make_unique<AudioParameterBool> (ParameterID { zoneOnId (z), 2 }, tr (zones[z].name) + ": " + tr ("Activa"), true));
+    }
     return layout;
 }
 
@@ -79,7 +85,7 @@ void Processor::setParam (const juce::String& id, float value)
 //============================================================================== Presets
 int Processor::getNumPrograms() { return (int) std::size (presets); }
 const juce::String Processor::getProgramName (int i) { return juce::isPositiveAndBelow (i, getNumPrograms()) ? (presets[i].pattern == nullptr ? tr (presets[i].name) : micName ({ presets[i].name, presets[i].pattern, "", {} })) : juce::String(); }
-bool Processor::matchesProgram() const { for (int p = 0; p < kProblems; ++p) if (std::abs (getAmount (p) - presets[program].amount[(size_t) p]) > 0.5f) return false; return isVoice() == presets[program].voice; }
+bool Processor::matchesProgram() const { for (int z = 0; z < kZones; ++z) if (zoneNow (z).on) return false; for (int p = 0; p < kProblems; ++p) if (std::abs (getAmount (p) - presets[program].amount[(size_t) p]) > 0.5f) return false; return isVoice() == presets[program].voice; }
 void Processor::setCurrentProgram (int i)
 {
     if (! juce::isPositiveAndBelow (i, getNumPrograms())) return;
@@ -87,7 +93,12 @@ void Processor::setCurrentProgram (int i)
     program = i; searching = nothing = false; setParam ("source", presets[i].voice ? 0.0f : 1.0f);
     { const juce::SpinLock::ScopedLockType l (fixLock); for (int p = 0; p < kProblems; ++p) fixes[(size_t) p] = Diagnosis::general ((Problem) p); }
     for (int p = 0; p < kProblems; ++p) { setParam (amountId (p), presets[i].amount[(size_t) p]); pending[(size_t) p] = presets[i].amount[(size_t) p] > 0; }
+    for (int z = 0; z < kZones; ++z) { setParam (zoneId (z), 0); setParam (zoneOnId (z), 1); }
     if (diagnosis.ready()) refit (true);
+}
+std::array<bool, kZones> Processor::audible() const
+{
+    bool any = false; for (const auto& s : solo) any |= s.load(); std::array<bool, kZones> a {}; for (size_t z = 0; z < kZones; ++z) a[z] = ! mute[z] && (! any || solo[z]); return a;
 }
 
 //============================================================================== Diagnóstico
@@ -126,6 +137,8 @@ void Processor::refit (bool onlyPending)
 }
 
 //============================================================================== De correcciones a bandas
+constexpr int kFirstZone = matiz::kBands - kZones; // la primera coincide con la segunda banda de «Suena fina», que no la usa
+static_assert (kFirstZone >= Processor::slotOf (thin, 1));
 matiz::Settings Processor::settingsFrom (const std::array<Fix, kProblems>& all) const
 {
     matiz::Settings s; std::array<float, kProblems> amount; for (int p = 0; p < kProblems; ++p) amount[(size_t) p] = getAmount (p);
@@ -140,12 +153,13 @@ matiz::Settings Processor::settingsFrom (const std::array<Fix, kProblems>& all) 
             s.bands[(size_t) slotOf (p, b)] = x;
         }
     }
+    for (int z = 0; z < kZones; ++z) s.bands[(size_t) (kFirstZone + z)] = zoneNow (z);
     s.output = output->load(); s.bypass = bypass->load() > 0.5f; return s;
 }
 std::vector<Band> Processor::activeBands() const
 {
     std::array<Fix, kProblems> now; { const juce::SpinLock::ScopedLockType l (fixLock); now = fixes; }
-    const auto s = settingsFrom (now); return { s.bands.begin(), s.bands.begin() + kProblems * 2 };
+    auto s = settingsFrom (now); s.bands[kFirstZone].on = false; return { s.bands.begin(), s.bands.begin() + kProblems * 2 };
 }
 
 //============================================================================== Audio
@@ -156,7 +170,7 @@ bool Processor::isBusesLayoutSupported (const BusesLayout& l) const
 
 void Processor::prepareToPlay (double sampleRate, int block)
 {
-    engine.prepare (sampleRate); match.prepare (sampleRate); rate = sampleRate; dry.setSize (2, juce::jmax (block, 8192)); mix = { 1, 0, 0 }; gainBefore = 1;
+    engine.prepare (sampleRate); match.prepare (sampleRate); listen.prepare (sampleRate); rate = sampleRate; dry.setSize (2, juce::jmax (block, 8192)); mix = { 1, 0, 0 }; gainBefore = 1;
     { const juce::SpinLock::ScopedLockType l (fixLock); live = fixes; }
     setLatencySamples (0); prepared = true; fresh = true;
 }
@@ -166,7 +180,7 @@ void Processor::processBlock (juce::AudioBuffer<float>& io, juce::MidiBuffer&)
     juce::ScopedNoDenormals noDenormals; const int total = io.getNumSamples(), nc = juce::jmin (2, getTotalNumInputChannels(), io.getNumChannels()); if (total == 0 || nc == 0) return;
     if (const juce::SpinLock::ScopedTryLockType l (fixLock); l.isLocked()) live = fixes;
     engine.setSettings (settingsFrom (live)); const bool offline = isNonRealtime(), bypassed = bypass->load() > 0.5f;
-    const auto want = offline || bypassed ? Monitor::after : monitor.load(); const float step = 1 - std::exp (-1 / (0.008f * (float) rate));
+    const auto open = audible(); const auto want = offline || bypassed ? Monitor::after : monitor.load(); const float step = 1 - std::exp (-1 / (0.008f * (float) rate));
     for (int at = 0; at < total;)
     {
         const int n = juce::jmin (total - at, dry.getNumSamples()); float* x[2] = {}; for (int c = 0; c < nc; ++c) { x[c] = io.getWritePointer (c, at); dry.copyFrom (c, 0, x[c], n); }
@@ -193,6 +207,7 @@ void Processor::processBlock (juce::AudioBuffer<float>& io, juce::MidiBuffer&)
                 }
             else gainBefore = gBefore;
             if (want == Monitor::after && mix[0] > 0.9999f) mix = { 1, 0, 0 };
+            if (! bypassed) listen.process (x, nc, n, open);
         }
         float pk = 0; for (int c = 0; c < nc; ++c) pk = juce::jmax (pk, juce::FloatVectorOperations::findMaximum (x[c], n), -juce::FloatVectorOperations::findMinimum (x[c], n));
         peakOut.store (juce::jmax (pk, peakOut.load (std::memory_order_relaxed) * std::exp (-(float) n / (0.6f * (float) rate))), std::memory_order_relaxed);
