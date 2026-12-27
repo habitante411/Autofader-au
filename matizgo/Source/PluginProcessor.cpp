@@ -4,12 +4,14 @@
 
 namespace go
 {
+juce::String micName (const mics::MicType& m) { return tr (m.type) + juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 ")) + tr (m.pattern); }
+
 //============================================================================== Presets de fábrica
 namespace
 {
     // Cantidades por problema, en %. Sin haber oído la pista parten de un ajuste suave general;
     // si ya la ha oído, cada corrección se coloca donde toca. Los nuevos, siempre al final: Logic los recuerda por número.
-    struct Preset { const char* name; bool voice; std::array<float, kProblems> amount; };
+    struct Preset { const char* name; bool voice; std::array<float, kProblems> amount; const char* pattern = nullptr; }; // con patrón: voz con ese tipo de micro
     const Preset presets[] = { //                 pesada retumba caja nariz entiende áspera eses aire fina
         { "Sin corregir",                      true,  {   0,   0,   0,   0,   0,   0,   0,   0,   0 } },
         { "Voz pegada al micro",               true,  { 100, 100,   0,   0,   0,   0,  70,  60,   0 } },
@@ -23,6 +25,13 @@ namespace
         { "Guitarra acústica: arpegios",       false, {  70, 100,   0,   0,   0,  60,   0,  60,   0 } },
         { "Guitarra acústica: rasgueo",        false, { 100,  60,  50,   0,   0, 100,   0,   0,   0 } },
         { "Guitarra que acompaña a una voz",   false, { 120, 100,  50,   0,   0,  80,   0,  50,   0 } },
+        { "Condensador grande",                true,  {  60,  60,   0,   0,   0,   0,  80,   0,   0 }, "cardioide" },
+        { "Condensador grande",                true,  {   0,  60,  70,   0,   0,   0,  60,  50,   0 }, "omnidireccional" },
+        { "Condensador grande",                true,  { 110,  80,   0,   0,   0,   0,  80,   0,   0 }, "figura de 8" },
+        { "Condensador pequeño",               true,  {  50,  50,   0,   0,   0,  80,  80,   0,   0 }, "cardioide" },
+        { "Dinámico",                          true,  {  80,  60,  60,   0,  60,   0,   0, 100,   0 }, "cardioide" },
+        { "Dinámico",                          true,  {  90,  70,  60,   0,  50,  60,   0,  90,   0 }, "supercardioide" },
+        { "Cinta",                             true,  { 110,  60,  50,   0,  60,   0,   0, 130,   0 }, "figura de 8" },
     };
     constexpr const char* fixKeys[] = { "freq", "gain", "q", "slope", "range", "threshold", "attack", "release", "shape", "dyn", "on" };
     void toXml (juce::XmlElement& x, const Band& b)
@@ -69,11 +78,12 @@ void Processor::setParam (const juce::String& id, float value)
 
 //============================================================================== Presets
 int Processor::getNumPrograms() { return (int) std::size (presets); }
-const juce::String Processor::getProgramName (int i) { return juce::isPositiveAndBelow (i, getNumPrograms()) ? tr (presets[i].name) : juce::String(); }
+const juce::String Processor::getProgramName (int i) { return juce::isPositiveAndBelow (i, getNumPrograms()) ? (presets[i].pattern == nullptr ? tr (presets[i].name) : micName ({ presets[i].name, presets[i].pattern, "", {} })) : juce::String(); }
 bool Processor::matchesProgram() const { for (int p = 0; p < kProblems; ++p) if (std::abs (getAmount (p) - presets[program].amount[(size_t) p]) > 0.5f) return false; return isVoice() == presets[program].voice; }
 void Processor::setCurrentProgram (int i)
 {
     if (! juce::isPositiveAndBelow (i, getNumPrograms())) return;
+    if (presets[i].pattern != nullptr) mic = micCode ({ presets[i].name, presets[i].pattern, "", {} });
     program = i; searching = nothing = false; setParam ("source", presets[i].voice ? 0.0f : 1.0f);
     { const juce::SpinLock::ScopedLockType l (fixLock); for (int p = 0; p < kProblems; ++p) fixes[(size_t) p] = Diagnosis::general ((Problem) p); }
     for (int p = 0; p < kProblems; ++p) { setParam (amountId (p), presets[i].amount[(size_t) p]); pending[(size_t) p] = presets[i].amount[(size_t) p] > 0; }
@@ -231,7 +241,7 @@ void Processor::spectrum (std::array<float, kPoints>& out, const std::vector<flo
 void Processor::getStateInformation (juce::MemoryBlock& dest)
 {
     auto xml = state.copyState().createXml(); if (xml == nullptr) return;
-    xml->setAttribute ("viewW", viewW); xml->setAttribute ("viewH", viewH); xml->setAttribute ("mic", mic); xml->setAttribute ("program", program);
+    xml->setAttribute ("viewW", viewW); xml->setAttribute ("mic", mic); xml->setAttribute ("program", program);
     for (int p = 0; p < kProblems; ++p)
     {
         const auto f = getFix (p); auto* e = xml->createNewChildElement ("Correccion"); e->setAttribute ("n", p); e->setAttribute ("level", (int) f.level); e->setAttribute ("hz", f.hz); e->setAttribute ("db", f.db); e->setAttribute ("percent", f.percent); e->setAttribute ("pending", pending[(size_t) p]);
@@ -243,7 +253,7 @@ void Processor::getStateInformation (juce::MemoryBlock& dest)
 void Processor::setStateInformation (const void* data, int size)
 {
     auto xml = getXmlFromBinary (data, size); if (xml == nullptr || ! xml->hasTagName (state.state.getType())) return;
-    viewW = xml->getIntAttribute ("viewW"); viewH = xml->getIntAttribute ("viewH"); mic = xml->getStringAttribute ("mic"); program = juce::jlimit (0, getNumPrograms() - 1, xml->getIntAttribute ("program")); searching = nothing = false;
+    viewW = xml->getIntAttribute ("viewW"); mic = xml->getStringAttribute ("mic"); program = juce::jlimit (0, getNumPrograms() - 1, xml->getIntAttribute ("program")); searching = nothing = false;
     std::array<Fix, kProblems> read; for (int p = 0; p < kProblems; ++p) read[(size_t) p] = Diagnosis::general ((Problem) p); pending.fill (false);
     for (auto* e = xml->getChildByName ("Correccion"); e != nullptr;)
     {
@@ -255,7 +265,7 @@ void Processor::setStateInformation (const void* data, int size)
         }
         xml->removeChildElement (e, true); e = next;
     }
-    for (auto* a : { "viewW", "viewH", "mic", "program" }) xml->removeAttribute (a);
+    for (auto* a : { "viewW", "mic", "program" }) xml->removeAttribute (a);
     { const juce::SpinLock::ScopedLockType l (fixLock); fixes = read; }
     state.replaceState (juce::ValueTree::fromXml (*xml));
 }

@@ -1,6 +1,5 @@
 #include "PluginEditor.h"
 #include "shared/WindowSize.h"
-#include "shared/MicTypes.h"
 
 namespace go
 {
@@ -175,7 +174,7 @@ void Content::refresh()
     for (int i = 0; i < kProblems; ++i) { problems[(size_t) i]->selected = i == selected; problems[(size_t) i]->repaint(); }
     const auto set = [] (juce::TextButton& b, const juce::String& t) { if (b.getButtonText() != t) b.setButtonText (t); };
     set (preset, p.matchesProgram() ? p.getProgramName (p.getCurrentProgram()) : tr ("Presets")); set (language, lang::nativeName ((int) lang::current())); set (size, juce::String (sizeNow != nullptr ? sizeNow() : 100) + " %");
-    const auto* m = mics::find (p.mic); set (mic, m == nullptr ? tr ("Micro") : tr (m->name));
+    const auto* m = findMic (p.mic); set (mic, m == nullptr ? tr ("Micro") : micName (*m));
     findOut.setToggleState (false, juce::dontSendNotification); findOut.setEnabled (! p.isSearching());
     const auto mon = p.monitor.load(); before.setToggleState (mon == Processor::Monitor::before, juce::dontSendNotification); after.setToggleState (mon == Processor::Monitor::after, juce::dontSendNotification); change.setToggleState (mon == Processor::Monitor::change, juce::dontSendNotification);
     if (selected != attached)
@@ -184,7 +183,7 @@ void Content::refresh()
         if (selected >= 0) { amountAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.getState(), Processor::amountId (selected), amount); amount.setTextValueSuffix (" %"); amount.setDoubleClickReturnValue (true, 100); amount.setColour (juce::Slider::trackColourId, colourOf (selected)); }
     }
     if (selected >= 0) remove.setEnabled (p.getAmount (selected) > 0);
-    const bool omni = m != nullptr && m->pattern == mics::Pattern::omni;
+    const bool omni = m != nullptr && juce::String (m->pattern).startsWith ("omni");
     card.set (selected, selected < 0 ? Story() : explain ((Problem) selected, p.getFix (selected), p.getAmount (selected), p.isPending (selected) && p.getAmount (selected) > 0, v, omni), p.isSearching() ? tr ("Dale al play para que la oiga") : p.foundNothing() ? tr ("No encuentro ningún problema claro. Si algo te molesta, tócalo tú.") : tr ("Toca lo que notes y te explico qué pasa y cómo lo arreglo."));
     graph.selected = selected; graph.repaint(); repaint (0, findOut.getBottom(), 460, 70); repaint (0, 610, W, 90);
 }
@@ -211,8 +210,8 @@ void Content::showPresets()
 }
 void Content::showMics()
 {
-    juce::PopupMenu m; menuLook (m, look); m.addItem (1, tr ("No sé cuál es"), true, mics::find (p.mic) == nullptr); m.addSeparator(); int i = 2; for (const auto& t : mics::all()) m.addItem (i++, tr (t.name), true, p.mic == t.id);
-    m.showMenuAsync (under (mic), [safe = SafePointer<Content> (this)] (int r) { if (safe == nullptr || r <= 0) return; safe->p.mic = r == 1 ? juce::String() : juce::String (mics::all()[(size_t) r - 2].id); safe->refresh(); });
+    juce::PopupMenu m; menuLook (m, look); m.addItem (1, tr ("No sé cuál es"), true, findMic (p.mic) == nullptr); m.addSeparator(); int i = 2; for (const auto& t : mics::all()) m.addItem (i++, micName (t), true, p.mic == micCode (t));
+    m.showMenuAsync (under (mic), [safe = SafePointer<Content> (this)] (int r) { if (safe == nullptr || r <= 0) return; safe->p.mic = r == 1 ? juce::String() : micCode (mics::all()[(size_t) r - 2]); safe->refresh(); });
 }
 void Content::showLanguages()
 {
@@ -228,15 +227,16 @@ void Content::showSizes()
 //============================================================================== Marco: escala el contenido
 Editor::Editor (Processor& proc) : AudioProcessorEditor (proc), p (proc)
 {
-    addTexts(); const auto start = winsize::initial (Content::W, Content::H, p.viewW, p.viewH, "matizgo");
+    addTexts(); const auto start = winsize::initial (Content::W, Content::H, p.viewW, "MatizGo");
     limits.setFixedAspectRatio ((double) Content::W / Content::H); limits.setSizeLimits (Content::W / 2, Content::H / 2, Content::W * 2, Content::H * 2); setConstrainer (&limits); setResizable (true, true);
-    rebuild(); setSize (start.x, start.y); startTimerHz (30);
+    rebuild(); setSize (start.x, start.y); openedW = getWidth(); startTimerHz (30);
 }
+Editor::~Editor() { stopTimer(); if (getWidth() != openedW) winsize::remember ("MatizGo", juce::roundToInt (100.0 * getWidth() / Content::W)); } // también si se cambió arrastrando la esquina
 void Editor::rebuild()
 {
     content = std::make_unique<Content> (p); addAndMakeVisible (*content); content->toBack(); shownLanguage = (int) lang::current();
     content->sizeNow = [this] { return juce::roundToInt (100.0 * getWidth() / Content::W); };
-    content->onSize = [this] (int percent) { winsize::remember ("matizgo", percent); setSize (Content::W * percent / 100, Content::H * percent / 100); };
+    content->onSize = [this] (int percent) { const int fit = juce::jmin (percent, winsize::fits (Content::W, Content::H, this)); const auto s = winsize::at (Content::W, Content::H, fit); setSize (s.x, s.y); winsize::remember ("MatizGo", fit); };
     content->onLanguage = [safe = SafePointer<Editor> (this)] { juce::MessageManager::callAsync ([safe] { if (safe != nullptr) { safe->rebuild(); safe->p.updateHostDisplay (juce::AudioProcessorListener::ChangeDetails().withParameterInfoChanged (true).withProgramChanged (true)); } }); };
     resized(); content->refresh();
 }
@@ -244,7 +244,7 @@ void Editor::paint (juce::Graphics& g) { g.fillAll (bg); }
 void Editor::resized()
 {
     if (content == nullptr || getWidth() <= 0) return;
-    content->setTransform (juce::AffineTransform::scale ((float) getWidth() / Content::W, (float) getHeight() / Content::H)); p.viewW = getWidth(); p.viewH = getHeight(); content->refresh();
+    content->setTransform (juce::AffineTransform::scale ((float) getWidth() / Content::W, (float) getHeight() / Content::H)); if (openedW > 0) p.viewW = getWidth(); content->refresh();
 }
 void Editor::timerCallback() { if (shownLanguage != (int) lang::current()) rebuild(); else refresh(); } // otra ventana puede haber cambiado el idioma
 } // namespace go

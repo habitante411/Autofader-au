@@ -5,7 +5,6 @@
 // Textos de Matiz Go. La clave es el español; orden: es, en, fr, de, it, pt, ru, zh, ja, ko.
 namespace go
 {
-using lang::tr;
 inline const lang::Row texts[] = {
 // Problemas
 { "Suena pesada", "Sounds heavy", "Son trop lourd", "Klingt dick", "Suona pesante", "Soa pesado", "Звучит тяжело", "声音厚重", "重たい", "무겁게 들림" },
@@ -113,7 +112,7 @@ inline const lang::Row texts[] = {
 { "Guitarra acústica: rasgueo", "Acoustic guitar: strumming", "Guitare acoustique : grattée", "Akustikgitarre: Schlagen", "Chitarra acustica: strumming", "Guitarra acústica: rasgado", "Акустическая гитара: бой", "原声吉他：扫弦", "アコギ：ストローク", "어쿠스틱 기타: 스트러밍" },
 { "Guitarra que acompaña a una voz", "Guitar backing a voice", "Guitare accompagnant une voix", "Gitarre als Gesangsbegleitung", "Chitarra che accompagna una voce", "Guitarra a acompanhar uma voz", "Гитара под голос", "为人声伴奏的吉他", "歌の伴奏ギター", "노래 반주 기타" },
 };
-inline void addTexts() { static const bool once = [] { lang::add (texts, (int) std::size (texts)); return true; }(); juce::ignoreUnused (once); }
+inline void addTexts() { static const bool once = [] { lang::add (texts, std::size (texts)); return true; }(); juce::ignoreUnused (once); }
 
 inline const char* const problemKeys[] = { "Suena pesada", "Retumba", "Suena a caja", "Suena nasal", "No se entiende", "Es áspera", "Las eses molestan", "Le falta aire", "Suena fina" };
 inline juce::String problemName (int p) { return tr (problemKeys[p]); }
@@ -121,7 +120,7 @@ inline juce::String problemName (int p) { return tr (problemKeys[p]); }
 // Números con la coma o el punto del idioma
 inline juce::String number (double v, int decimals)
 {
-    const auto s = decimals == 0 ? juce::String (juce::roundToInt (v)) : juce::String (v, decimals); switch ((int) lang::current()) { case lang::es: case lang::fr: case lang::de: case lang::it: case lang::pt: case lang::ru: return s.replaceCharacter ('.', ','); default: return s; }
+    const auto s = decimals == 0 ? juce::String (juce::roundToInt (v)) : juce::String (v, decimals); switch (lang::current()) { case lang::es: case lang::fr: case lang::de: case lang::it: case lang::pt: case lang::ru: return s.replaceCharacter ('.', ','); default: return s; }
 }
 inline juce::String hertz (double f)
 {

@@ -4,11 +4,17 @@
 #include "dsp/Engine.h"    // motor de Matiz
 #include "dsp/Diagnose.h"
 #include "dsp/LevelMatch.h"
+#include "shared/MicTypes.h" // de Matiz
 
 namespace go
 {
 constexpr int kPoints = 240;
 inline double pointHz (double i) { return 20 * std::pow (1000.0, i / (kPoints - 1)); }
+
+// Tipo y patrón; el código es el texto español, que no cambia con el idioma
+inline juce::String micCode (const mics::MicType& m) { return juce::String (juce::CharPointer_UTF8 (m.type)) + "|" + juce::String (juce::CharPointer_UTF8 (m.pattern)); }
+inline const mics::MicType* findMic (const juce::String& code) { for (const auto& m : mics::all()) if (code == micCode (m)) return &m; return nullptr; }
+juce::String micName (const mics::MicType&); // en el idioma elegido
 
 class Processor : public juce::AudioProcessor, private juce::Timer
 {
@@ -65,7 +71,7 @@ public:
     std::atomic<float> matchDb { 0 }, peakOut { 0 };
 
     std::array<float, kPoints> before {}, after {}; // espectros para la gráfica
-    int viewW = 0, viewH = 0;
+    int viewW = 0;
     void tick() { timerCallback(); }
 
 private:

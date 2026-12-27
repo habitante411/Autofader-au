@@ -67,7 +67,7 @@ class Editor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
     explicit Editor (Processor&);
-    ~Editor() override { stopTimer(); }
+    ~Editor() override;
     void paint (juce::Graphics& g) override;
     void resized() override;
     void refresh() { if (content != nullptr) content->refresh(); }
@@ -75,7 +75,7 @@ public:
     Content& view() { return *content; }
 private:
     void timerCallback() override;
-    Processor& p; std::unique_ptr<Content> content; int shownLanguage = -1; juce::ComponentBoundsConstrainer limits;
+    Processor& p; std::unique_ptr<Content> content; int shownLanguage = -1, openedW = 0; juce::ComponentBoundsConstrainer limits;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Editor)
 };
 } // namespace go

@@ -1,7 +1,6 @@
 // Pruebas del plugin completo, como lo usa Logic.
 // Uso: MatizGoPluginTests [voz.f32 (mono, 48 kHz)] [carpeta para capturas]
 #include "PluginEditor.h"
-#include "shared/MicTypes.h"
 #include <cstdio>
 using namespace go;
 
@@ -13,7 +12,7 @@ static Audio source (const juce::String& path)
 {
     juce::MemoryBlock mb; if (path.isNotEmpty() && juce::File (path).loadFileAsData (mb)) { const int n = juce::jmin ((int) (mb.getSize() / 4), 48000 * 12); Audio b (1, n); b.copyFrom (0, 0, static_cast<const float*> (mb.getData()), n); return b; }
     // Sin archivo: armónicos con un exceso claro en torno a 200 Hz y nada de aire
-    Audio b (1, 48000 * 12); double ph = 0; for (int i = 0; i < b.getNumSamples(); ++i) { ph += 110.0 * (1 + 0.03 * std::sin (i * 0.0006)) / 48000; double v = 0; for (int k = 1; k < 60; ++k) v += std::sin (6.283185307 * ph * k) * std::pow (k, -1.0) * (k == 2 || k == 3 ? 3 : 1); b.setSample (0, i, (float) (0.05 * v * (0.4 + 0.6 * std::pow (std::sin (i * 0.00012), 2)))); }
+    Audio b (1, 48000 * 12); double ph = 0; for (int i = 0; i < b.getNumSamples(); ++i) { ph += 110.0 * (1 + 0.03 * std::sin (i * 0.0006)) / 48000; double v = 0; for (int k = 1; k < 60; ++k) v += std::sin (6.283185307 * ph * k) * std::pow (k, -1.0) * (k == 2 || k == 3 ? 10 : 1); b.setSample (0, i, (float) (0.05 * v * (0.4 + 0.6 * std::pow (std::sin (i * 0.00012), 2)))); }
     return b;
 }
 static Audio render (Processor& p, const Audio& in, int block, bool offline, bool tick, bool prepare = true)
@@ -32,7 +31,7 @@ static void shot (Editor& e, const juce::String& dir, const juce::String& name, 
 
 int main (int argc, char** argv)
 {
-    juce::ScopedJuceInitialiser_GUI init; const auto in = source (argc > 1 ? juce::String (argv[1]) : juce::String()); const juce::String dir = argc > 2 ? argv[2] : ""; const int language = (int) lang::current(); lang::choose (lang::es);
+    juce::ScopedJuceInitialiser_GUI init; const auto in = source (argc > 1 ? juce::String (argv[1]) : juce::String()); const juce::String dir = argc > 2 ? argv[2] : ""; prefs::folder() = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("MatizGoPruebas" + juce::String (juce::Random::getSystemRandom().nextInt (1 << 30))); lang::choose (lang::es); // sin tocar las preferencias del usuario
     const auto make = [] { return std::unique_ptr<Processor> (dynamic_cast<Processor*> (createPluginFilter())); };
 
     { auto p = make(); check (p->getLatencySamples() == 0, "sin latencia"); const auto out = render (*p, in, 256, false, true); check (diff (out, in) < 1.0e-6, "recién abierto no cambia el sonido", diff (out, in)); check (p->heard() >= 1, "y ya ha oído la pista por si haces falta", p->heard()); }
@@ -43,7 +42,7 @@ int main (int argc, char** argv)
     p->toggle (noAir); check (! p->isPending (noAir), "con la pista ya oída responde al momento"); p->toggle (esses);
 
     // Guardar, reabrir y bounce
-    juce::MemoryBlock st; p->mic = mics::all()[1].id; p->getStateInformation (st); auto q = make(); q->setStateInformation (st.getData(), (int) st.getSize()); check (q->mic == p->mic && q->getFix (heavy).hz == p->getFix (heavy).hz && q->getAmount (noAir) == 100, "reabrir el proyecto conserva correcciones, cantidades y micro");
+    juce::MemoryBlock st; p->mic = micCode (mics::all()[1]); p->getStateInformation (st); auto q = make(); q->setStateInformation (st.getData(), (int) st.getSize()); check (q->mic == p->mic && q->getFix (heavy).hz == p->getFix (heavy).hz && q->getAmount (noAir) == 100, "reabrir el proyecto conserva correcciones, cantidades y micro");
     const auto live = render (*p, in, 128, false, false), bounce = render (*q, in, 1024, true, false); check (diff (live, bounce) < 1.0e-6, "bounce = lo que sonaba", diff (live, bounce)); check (diff (live, in) > 0.005, "y de verdad corrige", diff (live, in));
 
     // Escuchar «antes» o «solo lo que cambia» nunca entra en el bounce
@@ -55,7 +54,7 @@ int main (int argc, char** argv)
     { double worst = 0; for (int i = 0; i < kProblems; ++i) { auto r = make(); for (int k = 0; k < kProblems; ++k) r->setParam (Processor::amountId (k), 150); const auto o = render (*r, in, 512, true, false); worst = juce::jmax (worst, rms (o, late) / rms (in, late)); } check (std::isfinite (worst) && worst < 2, "todo al máximo: estable", worst); }
 
     // Presets, instrumento y «escúchala tú»
-    for (int i = 0; i < p->getNumPrograms(); ++i) { auto r = make(); r->setCurrentProgram (i); const auto o = render (*r, in, 512, false, true); check (std::isfinite (rms (o, late)) && r->getProgramName (i).isNotEmpty() && r->isVoice() == (i < 9), ("preset " + r->getProgramName (i)).toRawUTF8(), rms (o, late)); }
+    for (int i = 0; i < p->getNumPrograms(); ++i) { auto r = make(); r->setCurrentProgram (i); const auto o = render (*r, in, 512, false, true); check (std::isfinite (rms (o, late)) && r->getProgramName (i).isNotEmpty() && r->isVoice() == (i < 9 || i > 11), ("preset " + r->getProgramName (i)).toRawUTF8(), rms (o, late)); }
     { auto r = make(); r->toggle (esses); r->setSource (false); check (r->getAmount (esses) == 0, "al pasar a instrumento se apaga lo que solo es de voz"); }
     auto f = make(); f->findOut(); check (f->isSearching(), "«escúchala tú» espera a oír la pista"); render (*f, in, 256, false, true); int on = 0; for (int i = 0; i < kProblems; ++i) on += f->getAmount (i) > 0; check (! f->isSearching() && on > 0 && on <= 3, "y enciende como mucho tres cosas", on);
     { auto r = make(); const char junk[] = "nada que ver"; r->setStateInformation (junk, sizeof junk); juce::MemoryBlock b; r->getStateInformation (b); check (b.getSize() > 0, "un estado dañado no rompe nada"); }
@@ -64,10 +63,11 @@ int main (int argc, char** argv)
     std::unique_ptr<Editor> e (dynamic_cast<Editor*> (f->createEditor())); e->setSize (Content::W, Content::H); e->refresh(); shot (*e, dir, "encontrado", dir.isEmpty() ? 1.0f : 2.0f);
     for (int l = 0; l < 10; ++l)
     {
-        lang::choose (l); e->rebuild(); int gaps = 0; for (const auto& row : texts) { const auto key = juce::String (juce::CharPointer_UTF8 (row.es)); const auto t = tr (row.es); if (t.isEmpty() || (l != 0 && row.es[0] != 0 && t == key && key.length() > 24)) ++gaps; for (auto* h : { "{1}", "{2}", "{3}" }) if (key.contains (h) != t.contains (h)) ++gaps; }
+        lang::choose (l); e->rebuild(); int gaps = 0; for (const auto& row : texts) { const auto key = juce::String (juce::CharPointer_UTF8 (row.text[0])); const auto t = tr (row.text[0]); if (t.isEmpty() || (l != 0 && row.text[0][0] != 0 && t == key && key.length() > 24)) ++gaps; for (auto* h : { "{1}", "{2}", "{3}" }) if (key.contains (h) != t.contains (h)) ++gaps; }
         check (gaps == 0, (lang::nativeName (l) + ": todo traducido y con sus números").toRawUTF8(), gaps); e->view().select (l % 2 ? (int) boomy : (int) heavy); if (dir.isNotEmpty()) shot (*e, dir, "idioma-" + juce::String (l));
     }
     lang::choose (lang::es); e->rebuild(); auto fresh = make(); { std::unique_ptr<Editor> w (dynamic_cast<Editor*> (fresh->createEditor())); w->setSize (Content::W, Content::H); shot (*w, dir, "vacio"); }
     for (int s : { 50, 200 }) { e->setSize (Content::W * s / 100, Content::H * s / 100); shot (*e, dir, "tamano-" + juce::String (s)); check (f->viewW == Content::W * s / 100, "   el tamaño se guarda con el proyecto", f->viewW); }
-    e.reset(); lang::choose (language); std::printf (failures == 0 ? "\nTodo bien\n" : "\n%d FALLOS\n", failures); return failures != 0;
+    for (int m = 0; m < (int) mics::all().size(); ++m) for (int l = 0; l < 10; ++l) { lang::choose (l, false); micName (mics::all()[(size_t) m]); } check (lang::missing().empty(), "ningún texto sin traducción", (double) lang::missing().size()); for (auto& t : lang::missing()) std::printf ("      %s\n", t.c_str());
+    e.reset(); prefs::folder().deleteRecursively(); std::printf (failures == 0 ? "\nTodo bien\n" : "\n%d FALLOS\n", failures); return failures != 0;
 }
