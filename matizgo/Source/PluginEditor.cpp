@@ -55,7 +55,17 @@ void FindButton::paintButton (juce::Graphics& g, bool over, bool down)
 }
 
 //============================================================================== Gráfica
-void Graph::paint (juce::Graphics& g)
+void Graph::paint (juce::Graphics& g) // en una imagen propia: en el Mac, tantos degradados directos a la ventana salen caros
+{
+    const auto start = juce::Time::getMillisecondCounterHiRes(); const float scale = juce::jlimit (0.5f, 3.0f, g.getInternalContext().getPhysicalPixelScaleFactor()); const int cw = juce::roundToInt (scale * (float) getWidth()), ch = juce::roundToInt (scale * (float) getHeight());
+    if (canvas.getWidth() != cw || canvas.getHeight() != ch) 
+    {
+        canvas = juce::Image (juce::Image::RGB, cw, ch, false, juce::SoftwareImageType()); under = canvas.createCopy(); juce::Graphics c (under); c.addTransform (juce::AffineTransform::scale (scale)); c.setOrigin (-getX(), -getY()); Backdrop::background (c, Content::W, Content::H);
+    }
+    { juce::Graphics c (canvas); c.drawImageAt (under, 0, 0); c.addTransform (juce::AffineTransform::scale (scale)); draw (c); }
+    g.setOpacity (1); g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality); g.drawImageTransformed (canvas, juce::AffineTransform::scale (1 / scale)); done = juce::Time::getMillisecondCounterHiRes(); cost += 0.2 * (done - start - cost);
+}
+void Graph::draw (juce::Graphics& g)
 {
     const auto b = getLocalBounds().toFloat(); const float w = b.getWidth(), h = b.getHeight(), zero = h * 0.40f; const bool off = p.getState().getRawParameterValue ("bypass")->load() > 0.5f; const float live = off ? 0.3f : 1.0f;
     const auto xAt = [&] (double hz) { return xOf (hz, w); }; const auto yDb = [&] (double db) { return zero - (float) db * unit(); };
@@ -178,9 +188,13 @@ void Card::paint (juce::Graphics& g)
 }
 
 //============================================================================== Fondo
+void Backdrop::background (juce::Graphics& g, int width, int height)
+{
+    g.fillAll (juce::Colour (0xff0c0d18)); { juce::Graphics::ScopedSaveState keep (g); g.addTransform (juce::AffineTransform::scale (1, 0.56f)); const float cx = (float) width * 0.6f, cy = (float) height * 0.3f / 0.56f; g.setGradientFill ({ juce::Colour (0xff1e2040), cx, cy, juce::Colour (0xff0c0d18), cx + 760, cy, true }); g.fillRect (0, 0, width, (int) ((float) height / 0.56f) + 1); }
+}
 void Backdrop::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colour (0xff0c0d18)); { juce::Graphics::ScopedSaveState keep (g); g.addTransform (juce::AffineTransform::scale (1, 0.56f)); const float cx = getWidth() * 0.6f, cy = getHeight() * 0.3f / 0.56f; g.setGradientFill ({ juce::Colour (0xff1e2040), cx, cy, juce::Colour (0xff0c0d18), cx + 760, cy, true }); g.fillRect (0, 0, getWidth(), (int) (getHeight() / 0.56f) + 1); }
+    background (g, getWidth(), getHeight());
     const auto f = font (27, Weight::title); const juce::Rectangle<float> logo (28, 12, 200, 38); g.setFont (f); g.setGradientFill (spectrum (logo.getX() - 10, logo.getX() + widthOf (f, "Matiz Go"))); g.drawText ("Matiz Go", logo, juce::Justification::centredLeft);
     drawPanel (g, rail.toFloat(), 18); drawPanel (g, outBox.toFloat(), 18); g.setColour (ink); g.setFont (font (16, Weight::semi)); g.drawFittedText (tr ("¿Qué le notas?"), rail.withHeight (44).translated (0, 2), juce::Justification::centred, 1, 0.8f);
     // Frecuencias y zonas con nombre
@@ -259,7 +273,7 @@ void Content::refresh()
     // Repinta solo lo que ha cambiado
     double now = selected * 7 + (off ? 3 : 0) + p.matchDb.load(); for (size_t i = 0; i < p.after.size(); ++i) now += (double) (i + 1) * (std::round (p.after[i] * 10) * 1.37 + std::round (p.before[i] * 10)); for (int k = 0; k < kProblems * 2; ++k) now += (k + 1) * 3.1 * p.movement (k); for (int k = 0; k < kProblems; ++k) now += (k + 1) * 0.73 * p.getAmount (k) + (k + 5) * (double) p.getFix (k).hz + (k + 3) * (double) p.getFix (k).db;
     { const auto open = p.audible(); for (int z = 0; z < kZones; ++z) now += (z + 1) * (0.317 * p.zoneNow (z).gain + (open[(size_t) z] ? 0.0117 : 0)); }
-    if (now != drawn) { drawn = now; graph.repaint(); repaint (noteBox()); }
+    if (now != drawn && graph.rested()) { drawn = now; graph.repaint(); repaint (noteBox()); }
     if (const double h = p.heard(); h != heardDrawn) { heardDrawn = h; repaint (rail.withTop (again.getY() - 40)); }
     if (const double o = output.getValue() * 100 + p.peakOut.load(); o != outDrawn) { outDrawn = o; repaint (outBox); }
 }

@@ -27,9 +27,11 @@ public:
 class Graph : public juce::Component
 {
 public:
-    explicit Graph (Processor& proc) : p (proc) {}
+    explicit Graph (Processor& proc) : p (proc) { setOpaque (true); }
+    void draw (juce::Graphics&);
     void paint (juce::Graphics&) override;
     void setHover (int zone);
+    bool rested() const { return juce::Time::getMillisecondCounterHiRes() - done > cost * 4; } // que dibujar no pase de una quinta parte del tiempo
     void mouseMove (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override { setHover (-1); }
@@ -39,6 +41,7 @@ public:
     int selected = -1; std::function<void (int problem)> onPick;
     static float xOf (double hz, float width) { return width * (float) (std::log (hz / 20) / std::log (1000.0)); }
 private:
+    juce::Image canvas, under; double cost = 0, done = 0;
     int nodeAt (juce::Point<float>) const; int zoneOf (float x) const { return zoneAt (20 * std::pow (1000.0, x / getWidth())); } float unit() const { return (float) getHeight() * 0.0288f; }
     int hover = -1, dragging = -1, picked = -1; float from = 0;
     Processor& p; std::array<juce::Point<float>, kProblems> nodes {};
@@ -74,6 +77,7 @@ class Backdrop : public juce::Component // lo que no se mueve: fondo, logotipo, 
 public:
     Backdrop() { setInterceptsMouseClicks (false, false); setBufferedToImage (true); setOpaque (true); }
     void paint (juce::Graphics&) override;
+    static void background (juce::Graphics&, int width, int height);
 };
 
 class Content : public juce::Component // tamaño de diseño; la ventana lo escala
