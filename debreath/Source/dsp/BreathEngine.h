@@ -127,6 +127,7 @@ public:
         breathRing.assign (ringSize, 0);
         voicedRing.assign (ringSize, 0);
         softRing.assign (ringSize, 0);
+        levelRing.assign (ringSize, -120.0f);
 
         // Room tone: perfil de potencia de la sala por bin y síntesis por solapamiento.
         roomBins = frameSize + 1; // bins 0..N de la FFT de 2N
@@ -390,7 +391,11 @@ private:
     {
         const long long playing = hopFor (samplesSeen - 1 - delaySamples);
         const long long limit = std::max (playing + fadeHops + 2, from - backHops);
-        for (long long k = from - 1; k >= limit && softAt (k) && ! breathAt (k); --k)
+        // Nunca sobre algo claramente más fuerte que la propia respiración (la
+        // consonante final de la palabra anterior, por ejemplo).
+        const float maxDb = runMaxDb + 3.0f;
+        for (long long k = from - 1; k >= limit && softAt (k) && ! breathAt (k)
+                                     && levelRing[(size_t) (k % ringSize)] <= maxDb; --k)
             setBreath (k, true);
     }
 
@@ -479,7 +484,9 @@ private:
 
         // Seguimiento del ruido de fondo: baja rápido, sube despacio (3 dB/s).
         const float hopSeconds = (float) (hop / fs);
-        if (! floorInitialised) { floorDb = f.levelDb; floorInitialised = true; }
+        // El silencio digital de una toma editada no es ruido de sala: no cuenta.
+        if (f.levelDb < -90.0f) {}
+        else if (! floorInitialised) { floorDb = f.levelDb; floorInitialised = true; }
         else if (f.levelDb < floorDb) floorDb = f.levelDb;
         else if (! last.voiced && hopsSinceVoiced > 2) floorDb += 3.0f * hopSeconds; // no sube mientras se canta
 
@@ -499,7 +506,7 @@ private:
 
         // Umbrales a partir de la sensibilidad.
         const float s = std::clamp (settings.sensitivity, 0.0f, 100.0f) / 100.0f;
-        const float dropDb      = 20.0f - 14.0f * s;   // cuánto más baja que la voz debe estar
+        const float dropDb      = 20.0f - 8.0f * s;   // cuánto más baja que la voz debe estar
         const float maxPeriod   = 0.45f + 0.20f * s;   // tolerancia a algo de tono
         const float minFlatness = 0.035f - 0.025f * s; // cuánto debe sonar a aire
         const float floorMargin = 6.0f - 3.0f * s;     // por encima del ruido de fondo
@@ -518,13 +525,16 @@ private:
         const bool soft = ! f.voiced && ! inTail
                        && f.levelDb > floorDb + 3.0f
                        && f.levelDb > -90.0f
-                       && f.periodicity < 0.7f
+                       && f.levelDb > voiceLevelDb - 55.0f // restos muy flojos no son respiración
+                       && f.periodicity < 0.75f
                        && f.levelDb < voiceLevelDb - dropDb + 6.0f
                        && f.sibilanceDb < maxSibDb;
         softRing[(size_t) (h % ringSize)] = soft ? 1 : 0;
+        levelRing[(size_t) (h % ringSize)] = f.levelDb;
 
         f.candidate = ! f.voiced
                    && f.levelDb > -80.0f
+                   && f.levelDb > voiceLevelDb - 55.0f
                    && f.levelDb > floorDb + floorMargin
                    && f.levelDb < voiceLevelDb - dropDb
                    && f.periodicity < maxPeriod
@@ -554,8 +564,9 @@ private:
 
         if (f.candidate)
         {
-            if (runHops == 0) { runStart = h; runAfterSibilant = hopsSinceSibilant <= 3; runMaxDb = f.levelDb; }
-            runMaxDb = std::max (runMaxDb, f.levelDb);
+            if (runHops == 0) { runStart = h; runAfterSibilant = hopsSinceSibilant <= 3; runMaxDb = f.levelDb; runTroughDb = f.levelDb; runTroughHop = h; }
+            if (f.levelDb > runMaxDb) { runMaxDb = f.levelDb; runTroughDb = f.levelDb; runTroughHop = h; }
+            else if (f.levelDb < runTroughDb) { runTroughDb = f.levelDb; runTroughHop = h; }
             ++runHops;
             if (runConfirmed)
             {
@@ -577,6 +588,22 @@ private:
                 // Si el sonido sube de golpe por encima de la racha, es el ataque de la
                 // sílaba siguiente aunque la nota aún no haya arrancado.
                 const bool endsInVoice = f.voiced || f.levelDb > runMaxDb + 6.0f;
+                // Si el aire había caído casi a nada y antes de la nota vuelve a subir,
+                // esa subida es la consonante que abre la sílaba: la respiración acaba
+                // en el mínimo.
+                if (runConfirmed && endsInVoice)
+                {
+                    const long long end = h - gapHops;
+                    long long minHop = end;
+                    float minDb = 0.0f;
+                    for (long long k = std::max (runStart, end - 2 * longRunHops); k <= end; ++k)
+                        if (levelRing[(size_t) (k % ringSize)] < minDb) { minDb = levelRing[(size_t) (k % ringSize)]; minHop = k; }
+                    float before = -120.0f, after = -120.0f;
+                    for (long long k = runStart; k < minHop; ++k) before = std::max (before, levelRing[(size_t) (k % ringSize)]);
+                    for (long long k = minHop + 1; k <= end; ++k) after = std::max (after, levelRing[(size_t) (k % ringSize)]);
+                    if (before > minDb + 12.0f && after > minDb + 12.0f)
+                        for (long long k = minHop + 1; k <= h; ++k) setBreath (k, false);
+                }
                 if (! runConfirmed && ! endsInVoice && ! runAfterSibilant && runHops >= confirmHops)
                 {
                     for (long long k = runStart; k <= h - gapHops; ++k) setBreath (k, true);
@@ -588,6 +615,12 @@ private:
             }
         }
 
+        synthesiseRoomFrameAndLearn (f, inTail, protectHops);
+        last = f;
+    }
+
+    void synthesiseRoomFrameAndLearn (const FrameFeatures& f, bool inTail, int protectHops) noexcept
+    {
         // Aprendizaje del room tone: tramas de sala (sin voz, sin cola, sin aire,
         // cerca del ruido de fondo y no silencio digital).
         const bool roomFrame = ! f.voiced && ! inTail && ! f.candidate && ! runConfirmed && hopsSinceVoiced > protectHops
@@ -612,7 +645,6 @@ private:
         }
 
         synthesiseRoomFrame();
-        last = f;
     }
 
     // Genera un salto de ruido con el espectro de la sala (fase aleatoria,
@@ -688,6 +720,7 @@ private:
     std::vector<float> window, windowAc, analysisRing, delayRing;
     std::vector<std::complex<float>> spectrum;
     std::vector<unsigned char> breathRing, voicedRing, softRing;
+    std::vector<float> levelRing;
     bool tailActive = false;
 
     // Room tone
@@ -710,7 +743,8 @@ private:
     long long runStart = 0;
     bool runConfirmed = false, runAfterSibilant = false;
     int hopsSinceSibilant = 1 << 20;
-    float runMaxDb = -120.0f;
+    float runMaxDb = -120.0f, runTroughDb = -120.0f;
+    long long runTroughHop = 0;
     float periodHistory[5] {}, flatHistory[3] {};
     int historyPos = 0;
     float voiceLevelDb = -18.0f, floorDb = 0.0f;
