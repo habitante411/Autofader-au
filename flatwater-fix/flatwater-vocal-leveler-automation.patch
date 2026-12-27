@@ -1,0 +1,59 @@
+diff --git a/plugins/FwVocalLeveler/Source/PluginProcessor.cpp b/plugins/FwVocalLeveler/Source/PluginProcessor.cpp
+index ad59a78..1da6070 100644
+--- a/plugins/FwVocalLeveler/Source/PluginProcessor.cpp
++++ b/plugins/FwVocalLeveler/Source/PluginProcessor.cpp
+@@ -103,6 +103,7 @@ void FwVocalLevelerProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuff
+     }
+     vocalDb.push (vocalMax);
+     rideDb.store ((float) heldDb);
++    blocksDone.fetch_add (1, std::memory_order_relaxed);
+     riding.store (ride.detecting());
+     const float pk = b.getMagnitude (0, n);
+     outDb.push (pk > 1.0e-5f ? Decibels::gainToDecibels (pk) : -100.0f);
+@@ -115,7 +116,10 @@ void FwVocalLevelerProcessor::readExactIdle()
+     exactIdle.store (t.isValid() && t.hasProperty (vl::id::idle) ? (float) t.getProperty (vl::id::idle) : -1.0f);
+ }
+ 
+-// Automation Write: the Rider's movements go to the host as if a hand moved its parameter (one gesture while writing)
++// Automation Write: the Rider's movements go to the host as if a hand moved its parameter (one gesture while writing).
++// Only a new ride is sent: a value the host itself set (its automation, or a bypassed or stopped plug-in whose ride
++// does not move) is never pushed back, and steps under 0.05 dB are not sent. Pushing the stale ride over the host's
++// automation 30 times a second made Logic's render thread wait on its parameter listener and overload the engine.
+ void FwVocalLevelerProcessor::timerCallback()
+ {
+     auto* p = apvts.getParameter (vl::id::rider);
+@@ -124,12 +128,17 @@ void FwVocalLevelerProcessor::timerCallback()
+     {
+         writing = write;
+         if (write) p->beginChangeGesture(); else p->endChangeGesture();
++        lastSentDb = 1000.0f;
+     }
+-    if (write)
+-    {
+-        const float v = p->convertTo0to1 (jlimit (-12.0f, 12.0f, rideDb.load()));
+-        if (std::abs (v - p->getValue()) > 1.0e-4f) p->setValueNotifyingHost (v);
+-    }
++    const auto blocks = blocksDone.load (std::memory_order_relaxed);
++    const bool fresh = blocks != lastBlocks;
++    lastBlocks = blocks;
++    if (! write || ! fresh) return;
++    const float db = jlimit (-12.0f, 12.0f, rideDb.load());
++    if (std::abs (db - lastSentDb) < 0.05f) return;
++    lastSentDb = db;
++    const float v = p->convertTo0to1 (db);
++    if (std::abs (v - p->getValue()) > 1.0e-4f) p->setValueNotifyingHost (v);
+ }
+ 
+ AudioProcessorEditor* FwVocalLevelerProcessor::createEditor() { return new FwVocalLevelerEditor (*this); }
+diff --git a/plugins/FwVocalLeveler/Source/PluginProcessor.h b/plugins/FwVocalLeveler/Source/PluginProcessor.h
+index 89f0436..56dd34f 100644
+--- a/plugins/FwVocalLeveler/Source/PluginProcessor.h
++++ b/plugins/FwVocalLeveler/Source/PluginProcessor.h
+@@ -87,4 +87,7 @@ private:
+     double outGain = 1.0, heldDb = 0.0, smooth5 = 0.0;          // the Output gain and a held Rider, each smoothed over 5 ms
+     double musicLevel = 1.0e-10;
+     bool wasHeld = false, returning = false, writing = false;
++    std::atomic<std::uint32_t> blocksDone { 0 };                 // counted by processBlock: the timer sends only a fresh ride
++    std::uint32_t lastBlocks = 0;
++    float lastSentDb = 1000.0f;
+ };
