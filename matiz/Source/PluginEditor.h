@@ -1,63 +1,23 @@
 #pragma once
 #include "PluginProcessor.h"
 #include "shared/WindowSize.h"
+#include "shared/Look.h"
 
 namespace ui
 {
-namespace colours
+namespace colours // los del tema de Matiz
 {
-    const juce::Colour bg    { 0xff16141b }, panel { 0xff201d27 }, well { 0xff0f0d13 }, line { 0xff353041 }, knob { 0xff2c2836 };
-    const juce::Colour text  { 0xfff4f0f8 }, muted { 0xffb7afc4 }, dim { 0xff8d859b }, ivory { 0xfff1e4c3 }, warn { 0xffff8e72 }, side { 0xff7cc8ff };
+    inline const look::Theme theme = look::studio();
+    inline const juce::Colour bg = theme.bg, panel = theme.panel, well = theme.well, line = theme.line, text = theme.text, muted = theme.muted, dim = theme.dim, ivory = theme.ivory, warn = theme.warn, side = theme.side;
 }
-juce::Colour hueFor (double hz); // de rojo (graves) a violeta (agudos): el color dice la frecuencia
-
-class LookAndFeel : public juce::LookAndFeel_V4
-{
-public:
-    LookAndFeel();
-    void drawRotarySlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
-    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;
-    void drawButtonText (juce::Graphics&, juce::TextButton&, bool, bool) override;
-};
-
-// Mando con nombre y valor. Doble clic en el mando: valor de partida. Clic en el número: escribirlo.
-class Knob : public juce::Component
-{
-public:
-    Knob (juce::String name, juce::String tip);
-    void attach (MatizProcessor&, const juce::String& id);
-    void detach() { att.reset(); }
-    void setAccent (juce::Colour c) { slider.setColour (juce::Slider::rotarySliderFillColourId, c); }
-    void setHorizontal();
-    void paint (juce::Graphics&) override;
-    void resized() override;
-    juce::Slider slider;
-    std::function<void (double before, double now)> onEdit; // para mover a la vez lo seleccionado
-private:
-    juce::String name; bool horizontal = false; double last = 0;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
-};
-
-class Segmented : public juce::Component, public juce::SettableTooltipClient
-{
-public:
-    Segmented (juce::StringArray labels, juce::String tip);
-    void attach (MatizProcessor&, const juce::String& id);
-    void detach() { att.reset(); }
-    void paint (juce::Graphics&) override;
-    void mouseDown (const juce::MouseEvent&) override;
-    std::function<void (int)> onEdit; juce::Colour accent = colours::ivory;
-    juce::StringArray labels; int selected = 0;
-private:
-    juce::Rectangle<float> cell (int) const; // cada opción ocupa según su texto
-    std::unique_ptr<juce::ParameterAttachment> att;
-};
+using look::Knob; using look::Segmented; using look::font;
+inline juce::Colour hueFor (double hz) { return look::hue (hz); }
 
 class ShapePicker : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     ShapePicker();
-    void attach (MatizProcessor&, const juce::String& id);
+    void attach (juce::AudioProcessorValueTreeState&, const juce::String& id);
     void detach() { att.reset(); }
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -135,19 +95,19 @@ public:
     ui::Graph graph; MatizProcessor& p; void message (const juce::String&);
 
 private:
-    void refreshPanel(); void rebuildPresets(); void presetChosen (int); void askPresetName(); void viewMenu(); void sizeMenu(); void kindMenu (juce::TextButton&, bool star); void nameKinds(); void langMenu(); juce::Component* menuParent(); void matchMenu(); void trackMenu();
+    void refreshPanel(); void rebuildPresets(); void presetChosen (int); void askPresetName(); void viewMenu(); void sizeMenu(); void kindMenu (juce::TextButton&, bool star); void nameKinds(); void langMenu(); juce::Component* menuParent(); void matchMenu(); void trackMenu(); void phaseMenu(); void stepPreset (int); juce::String bandText() const; juce::String phaseText() const;
     void forOthers (const std::function<void (int)>&);
     void layoutUnmask(); juce::String unmaskText() const; juce::String adaptText() const;
     void openCard (bool open, bool adapt); bool cardReady() const; int cardCount() const; matiz::Band cardBand (int) const;
 
     MatizEditor& editor;
-    juce::ComboBox presets; juce::TextButton undo, redo, ab, copyAb, tracks, bypass, sketchB, matchB, holeB, adaptB, resetB, viewB, sizeB, langB, autoB, invertB, on, remove, zone, delta, measureB, relative, below, ext, freeB, applyB, laterB, ownB, starB, closeB;
-    ui::Segmented phase, resolution, character, place, mode, react, intensity;
+    juce::ComboBox presets; juce::TextButton undo, redo, ab, copyAb, tracks, bypass, prevB, nextB, phaseB, sketchB, matchB, holeB, adaptB, resetB, viewB, sizeB, langB, autoB, invertB, on, remove, zone, delta, measureB, relative, below, ext, freeB, applyB, laterB, ownB, starB, closeB;
+    ui::Segmented character, place, mode, react, intensity;
     ui::Knob freq, gain, q, slope, range, attack, release, density, scLow, scHigh, drive, scale, output, balance;
     ui::ShapePicker shape; ui::ThresholdMeter meter;
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
     std::unique_ptr<ButtonAtt> bypassAtt, autoAtt, invertAtt; std::vector<std::unique_ptr<ButtonAtt>> bandAtts;
-    juce::Array<juce::File> userFiles; int userSelected = -1, seenPreset = 0, band = -1; bool wasDyn = false, wasSpec = false, wasFree = false, hadBand = true;
+    juce::Array<juce::File> userFiles; std::vector<int> presetOrder; juce::String headText; int userSelected = -1, seenPreset = 0, band = -1; bool wasDyn = false, wasSpec = false, wasFree = false, hadBand = true;
     std::unique_ptr<juce::FileChooser> chooser; juce::String note; int noteTicks = 0; bool holeOpen = false, holeHidden = false, adaptCard = false; // la tarjeta de abajo sirve para Hacer hueco y para Adaptar
     std::vector<bool> chosen; std::array<float, 2> level { -80, -80 }, hold { -80, -80 };
     struct Layer : juce::Component { std::function<void (juce::Graphics&)> draw; std::function<void (juce::Point<int>)> click; void paint (juce::Graphics& g) override { draw (g); } void mouseDown (const juce::MouseEvent& e) override { if (click) click (e.getPosition()); } } cardLayer, noteLayer;
@@ -173,5 +133,5 @@ private:
     void timerCallback() override;
     int shownLang = lang::current(), openedW = 0; bool ready = false;
     void processorGoing (MatizProcessor*) override;
-    ui::LookAndFeel lnf; juce::TooltipWindow tips { this, 600 };
+    look::LookAndFeel lnf; juce::TooltipWindow tips { this, 600 };
 };
