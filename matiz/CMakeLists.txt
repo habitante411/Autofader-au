@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Matiz VERSION 1.2.0)
+project(Matiz VERSION 1.4.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,6 +38,7 @@ else()
     set(MATIZ_FORMATS VST3 Standalone)
 endif()
 
+include(Source/shared/Look.cmake)
 juce_add_plugin(Matiz
     COMPANY_NAME "Manuel"
     PLUGIN_MANUFACTURER_CODE Mnul
@@ -62,11 +63,12 @@ target_compile_definitions(Matiz PUBLIC
 target_link_libraries(Matiz
     PRIVATE
         juce::juce_audio_utils
+        LookFonts
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags)
 
 # Pruebas del plugin completo: guardar y reabrir, tiempo real frente a bounce, capturas de la interfaz.
 add_executable(MatizPluginTests tests/PluginTests.cpp)
-target_link_libraries(MatizPluginTests PRIVATE Matiz juce::juce_audio_utils)
+target_link_libraries(MatizPluginTests PRIVATE Matiz LookFonts juce::juce_audio_utils)
 add_test(NAME MatizPluginTests COMMAND MatizPluginTests)

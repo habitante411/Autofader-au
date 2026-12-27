@@ -218,7 +218,7 @@ namespace
     }
 }
 // Detrás de los de arriba van los de tipo de micrófono (shared/MicTypes.h), que también se añaden siempre al final.
-static const mics::MicType* micPreset (int i) { const int k = i - (int) presets().size(); return juce::isPositiveAndBelow (k, (int) mics::all().size()) ? &mics::all()[(size_t) k] : nullptr; }
+const mics::MicType* MatizProcessor::micPreset (int i) { const int k = i - (int) presets().size(); return juce::isPositiveAndBelow (k, (int) mics::all().size()) ? &mics::all()[(size_t) k] : nullptr; }
 int MatizProcessor::getNumPrograms() { return (int) (presets().size() + mics::all().size()); }
 juce::String MatizProcessor::getProgramTip (int i) const { const auto* m = micPreset (i); return m != nullptr ? tr (m->tip) : juce::String(); }
 const juce::String MatizProcessor::getProgramName (int i) { if (const auto* m = micPreset (i)) return tr (m->type) + juce::String::fromUTF8 (" · ") + tr (m->pattern); return juce::isPositiveAndBelow (i, (int) presets().size()) ? tr (presets()[(size_t) i].name) : juce::String(); }
@@ -263,11 +263,11 @@ void MatizProcessor::writeBand (int b, const Band& x)
 
 int MatizProcessor::addBand (const Band& x)
 {
-    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f && getBand (b, fGain) == 0 && getBand (b, fRange) == 0) { adapted.reset ((size_t) b); writeBand (b, x); return b; }
-    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f) { adapted.reset ((size_t) b); writeBand (b, x); return b; } // una apagada
+    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f && getBand (b, fGain) == 0 && getBand (b, fRange) == 0) { adapted.reset ((size_t) b); roomed.reset ((size_t) b); writeBand (b, x); return b; }
+    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f) { adapted.reset ((size_t) b); roomed.reset ((size_t) b); writeBand (b, x); return b; } // una apagada
     return -1;
 }
-void MatizProcessor::clearBands() { adapted.reset(); const Band none; for (int b = 0; b < kBands; ++b) writeBand (b, none); }
+void MatizProcessor::clearBands() { adapted.reset(); roomed.reset(); const Band none; for (int b = 0; b < kBands; ++b) writeBand (b, none); }
 
 juce::String MatizProcessor::bandsToText (const juce::Array<int>& list) const
 {
@@ -312,7 +312,7 @@ void MatizProcessor::remember()
 }
 void MatizProcessor::undo() { remember(); if (canUndo()) { applySnapshot (history[(size_t) --historyPos]); edited = false; } }
 void MatizProcessor::redo() { remember(); if (canRedo()) { applySnapshot (history[(size_t) ++historyPos]); edited = false; } }
-void MatizProcessor::switchSlot() { auto now = snapshot(); applySnapshot (otherSlot); otherSlot = std::move (now); std::swap (adapted, otherAdapted); slot = 1 - slot; }
+void MatizProcessor::switchSlot() { auto now = snapshot(); applySnapshot (otherSlot); otherSlot = std::move (now); std::swap (adapted, otherAdapted); std::swap (roomed, otherRoomed); slot = 1 - slot; }
 
 //============================================================================== Presets del usuario
 juce::File MatizProcessor::getUserPresetFolder()
@@ -377,7 +377,9 @@ void MatizProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
 }
 
 //============================================================================== Análisis (hilo de mensajes)
-void MatizProcessor::timerCallback() { updateLatency(); pullAnalyser(); remember(); }
+void MatizProcessor::timerCallback() {
+    if (roomReset && canResetRoom()) { roomReset = false; unmaskDone = true; } // se deshizo el Restablecer de Hacer hueco
+    updateLatency(); pullAnalyser(); remember(); }
 
 void MatizProcessor::pullAnalyser()
 {
@@ -468,11 +470,12 @@ int MatizProcessor::applyProposals (const std::vector<Proposal>& list)
     for (const auto& p : list)
     {
         auto b = mk (Shape::bell, p.freq, 0, p.q); b.dyn = Dyn::dynamic; b.range = p.range; b.threshold = p.threshold; b.external = true; b.attack = 15; b.release = 180;
-        if (addBand (b) >= 0) ++made;
+        if (const int k = addBand (b); k >= 0) { roomed.set ((size_t) k); ++made; }
     }
-    unmaskDone = true; return made;
+    unmaskDone = true; roomReset = false; return made;
 }
 
+void MatizProcessor::setMic (int i) { micIndex = juce::isPositiveAndBelow (i, (int) mics::all().size()) ? i : -1; adapter.mic = micIndex < 0 ? MicTraits() : mics::traits (mics::all()[(size_t) micIndex]); }
 void MatizProcessor::adapt (bool fromScratch)
 {
     adapter.existing.clear(); for (int b = 0; b < kBands; ++b) if (const auto x = readBand (b); x.on) adapter.existing.push_back (x);
@@ -484,12 +487,13 @@ int MatizProcessor::applyAdvice (const std::vector<Advice>& list)
     int made = 0; for (const auto& a : list) if (const int b = addBand (a.band); b >= 0) { adapted.set ((size_t) b); ++made; }
     adapter.stop(); return made;
 }
-bool MatizProcessor::isAdapted (int b) const { return adapted[(size_t) b] && (getBand (b, fOn) > 0.5f || getBand (b, fGain) != 0 || getBand (b, fRange) != 0); }
-bool MatizProcessor::canResetAdvice() const { for (int b = 0; b < kBands; ++b) if (isAdapted (b)) return true; return false; }
-int MatizProcessor::resetAdvice()
+bool MatizProcessor::isPlaced (const Marks& m, int b) const { return m[(size_t) b] && (getBand (b, fOn) > 0.5f || getBand (b, fGain) != 0 || getBand (b, fRange) != 0); }
+bool MatizProcessor::anyPlaced (const Marks& m) const { for (int b = 0; b < kBands; ++b) if (isPlaced (m, b)) return true; return false; }
+int MatizProcessor::resetRoom() { const int n = removePlaced (roomed); if (n > 0) { unmaskDone = false; roomReset = true; } return n; } // la propuesta vuelve a estar por aplicar
+int MatizProcessor::removePlaced (const Marks& m)
 {
     // La marca se queda: si se deshace el Restablecer, las bandas vuelven y se pueden quitar otra vez.
-    int gone = 0; for (int b = 0; b < kBands; ++b) if (isAdapted (b)) { writeBand (b, Band()); ++gone; }
+    int gone = 0; for (int b = 0; b < kBands; ++b) if (isPlaced (m, b)) { writeBand (b, Band()); ++gone; }
     return gone;
 }
 
@@ -510,7 +514,8 @@ void MatizProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     if (auto xml = state.copyState().createXml())
     {
-        xml->setAttribute ("slot", slot); xml->setAttribute ("viewW", viewW); xml->setAttribute ("viewH", viewH); xml->setAttribute ("viewSet", viewSet); xml->setAttribute ("kind", unmasker.own != nullptr ? unmasker.own->code : ""); xml->setAttribute ("star", unmasker.star != nullptr ? unmasker.star->code : ""); xml->setAttribute ("adapted", juce::String (adapted.to_string())); xml->setAttribute ("otherAdapted", juce::String (otherAdapted.to_string())); xml->setAttribute ("unmaskDone", unmaskDone);
+        xml->setAttribute ("slot", slot); xml->setAttribute ("viewW", viewW); xml->setAttribute ("viewH", viewH); xml->setAttribute ("viewSet", viewSet); xml->setAttribute ("kind", unmasker.own != nullptr ? unmasker.own->code : ""); xml->setAttribute ("star", unmasker.star != nullptr ? unmasker.star->code : ""); xml->setAttribute ("adapted", juce::String (adapted.to_string())); xml->setAttribute ("otherAdapted", juce::String (otherAdapted.to_string())); if (micIndex >= 0) { const auto& m = mics::all()[(size_t) micIndex]; xml->setAttribute ("micType", juce::String::fromUTF8 (m.type)); xml->setAttribute ("micPattern", juce::String::fromUTF8 (m.pattern)); }
+        xml->setAttribute ("roomed", juce::String (roomed.to_string())); xml->setAttribute ("otherRoomed", juce::String (otherRoomed.to_string())); xml->setAttribute ("unmaskDone", unmaskDone);
         auto* o = xml->createNewChildElement ("OtroAB"); for (size_t i = 0; i < soundParams.size(); ++i) o->setAttribute (soundParams[i]->paramID, (double) otherSlot[i]);
         auto* v = xml->createNewChildElement ("Vista"); viewOptions.copyToXmlAttributes (*v);
         copyXmlToBinary (*xml, dest);
@@ -521,11 +526,12 @@ void MatizProcessor::setStateInformation (const void* data, int size)
 {
     auto xml = getXmlFromBinary (data, size); if (xml == nullptr || ! xml->hasTagName (state.state.getType())) return;
     slot = juce::jlimit (0, 1, xml->getIntAttribute ("slot")); viewW = xml->getIntAttribute ("viewW"); viewH = xml->getIntAttribute ("viewH"); viewSet = xml->getBoolAttribute ("viewSet", viewW > 0 && viewW != 1240);  // hasta la 1.1, 1240 era el tamaño de fábrica: esos proyectos se abren con el nuevo
-    const auto bits = [&] (const char* k) { const auto s = xml->getStringAttribute (k); return s.length() == kBands && s.containsOnly ("01") ? std::bitset<kBands> (s.toStdString()) : std::bitset<kBands>(); }; adapted = bits ("adapted"); setKind (false, findInstrument (xml->getStringAttribute ("kind").toRawUTF8())); setKind (true, findInstrument (xml->getStringAttribute ("star").toRawUTF8())); otherAdapted = bits ("otherAdapted");
+    const auto bits = [&] (const char* k) { const auto s = xml->getStringAttribute (k); return s.length() == kBands && s.containsOnly ("01") ? std::bitset<kBands> (s.toStdString()) : std::bitset<kBands>(); }; adapted = bits ("adapted"); setKind (false, findInstrument (xml->getStringAttribute ("kind").toRawUTF8())); setKind (true, findInstrument (xml->getStringAttribute ("star").toRawUTF8())); otherAdapted = bits ("otherAdapted"); roomed = bits ("roomed"); otherRoomed = bits ("otherRoomed"); roomReset = false;
+    setMic (mics::find (xml->getStringAttribute ("micType").toStdString(), xml->getStringAttribute ("micPattern").toStdString()));
     unmaskDone = xml->getBoolAttribute ("unmaskDone");
     if (auto* o = xml->getChildByName ("OtroAB")) { for (size_t i = 0; i < soundParams.size(); ++i) otherSlot[i] = (float) o->getDoubleAttribute (soundParams[i]->paramID, otherSlot[i]); xml->removeChildElement (o, true); }
     if (auto* v = xml->getChildByName ("Vista")) { viewOptions.setFromXmlAttributes (*v); xml->removeChildElement (v, true); }
-    for (auto* a : { "slot", "viewW", "viewH", "viewSet", "kind", "star", "adapted", "otherAdapted", "unmaskDone" }) xml->removeAttribute (a);
+    for (auto* a : { "slot", "viewW", "viewH", "viewSet", "kind", "star", "adapted", "otherAdapted", "micType", "micPattern", "roomed", "otherRoomed", "unmaskDone" }) xml->removeAttribute (a);
     state.replaceState (juce::ValueTree::fromXml (*xml));
     updateLatency(); history = { snapshot() }; historyPos = 0; edited = false;
 }
