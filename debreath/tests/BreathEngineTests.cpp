@@ -152,16 +152,17 @@ static void testScene (double fs)
         r.roomMode = 1;
         const auto on = run (sc.audio, fs, r, latency);
         const auto& br = sc.breaths[2];
-        double pOff = 0, pOn = 0, pRoom = 0;
+        double pOn = 0, pRoom = 0;
         const size_t i0 = (size_t) ((br.start + 0.1) * fs), i1 = (size_t) ((br.end - 0.1) * fs);
         for (size_t i = i0; i < i1; ++i)
         {
-            pOff += (double) off[i + (size_t) latency] * off[i + (size_t) latency];
-            pOn += (double) on[i + (size_t) latency] * on[i + (size_t) latency];
+            // La única diferencia entre las dos salidas es el relleno: se mide directamente.
+            const double d = (double) on[i + (size_t) latency] - (double) off[i + (size_t) latency];
+            pOn += d * d;
         }
         const size_t r0 = (size_t) (0.05 * fs), r1 = (size_t) (0.35 * fs); // sala sola al principio
         for (size_t i = r0; i < r1; ++i) pRoom += (double) sc.audio[i] * sc.audio[i];
-        const double added = 10.0 * std::log10 (std::max ((pOn - pOff) / (double) (i1 - i0), 1e-20));
+        const double added = 10.0 * std::log10 (std::max (pOn / (double) (i1 - i0), 1e-20));
         const double room = 10.0 * std::log10 (pRoom / (double) (r1 - r0));
         char msg[160];
         std::snprintf (msg, sizeof msg, "Room tone rellena la sala: %.1f dB añadidos, sala %.1f dB (esperado ±2,5)", added, room);

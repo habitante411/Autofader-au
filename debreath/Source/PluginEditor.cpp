@@ -241,7 +241,7 @@ DeBreathEditor::DeBreathEditor (DeBreathProcessor& p)
     addAndMakeVisible (learn);
 
     setSize (960, 600);
-    startTimerHz (30);
+    startTimerHz (20);
 }
 
 DeBreathEditor::~DeBreathEditor()

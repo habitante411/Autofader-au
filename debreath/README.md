@@ -38,6 +38,6 @@ cmake --build build
 
 ## Novedades de la 0.4
 
-- **Respiraciones enteras.** La respiración se confirma con más margen (lookahead de ~360 ms, que Logic compensa) y después se alarga hacia atrás sobre su comienzo suave y hacia delante hasta que el aire cae al ruido de fondo. La cola de una nota (sonido con tono que se apaga) no cuenta como aire. La protección antes del ataque baja de 80 a 40 ms.
+- **Respiraciones enteras.** La respiración se confirma con más margen (lookahead de ~165 ms, que Logic compensa; en la 0.4.0 eran 363 ms y Logic se sobrecargaba) y después se alarga hacia atrás sobre su comienzo suave y hacia delante hasta que el aire cae al ruido de fondo. La cola de una nota (sonido con tono que se apaga) no cuenta como aire. La protección antes del ataque baja de 80 a 40 ms.
 - **Room tone.** Off, Auto (aprende solo el ruido de la sala en los huecos sin voz) o Aprendido (pulsa *Aprender*, reproduce un trozo con solo sala y vuelve a pulsar; se guarda con el proyecto). Durante la respiración se añade exactamente la potencia de sala que quita la atenuación, así que el fondo no se cae. El mando ajusta el relleno de −12 a +6 dB.
 - **Presets.** Natural, Suave, Fuerte, Casi eliminar, Voz susurrada, Locución y Directo seco, en el menú de la cabecera y en el de ajustes de Logic.

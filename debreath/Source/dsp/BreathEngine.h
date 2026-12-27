@@ -32,6 +32,8 @@
 #include <cmath>
 #include <complex>
 #include <vector>
+#include <cstdio>
+#include <cstdlib>
 
 namespace debreath
 {
@@ -68,9 +70,9 @@ class BreathEngine
 {
 public:
     static constexpr int maxChannels = 8;
-    static constexpr float maxFadeMs = 40.0f;
+    static constexpr float maxFadeMs = 30.0f;
     static constexpr float onsetGuardMs = 40.0f;
-    static constexpr float extendBackMs = 120.0f;
+    static constexpr float extendBackMs = 20.0f;
     static constexpr float confirmMs = 40.0f;
 
     void prepare (double sampleRate, int numChannels)
@@ -87,7 +89,8 @@ public:
         confirmHops = (int) std::ceil (confirmMs * 0.001 * fs / hop);
         guardHops   = (int) std::ceil (onsetGuardMs * 0.001 * fs / hop);
         fadeHops    = (int) std::ceil (maxFadeMs * 0.001 * fs / hop);
-        longRunHops = (int) std::ceil (0.150 * fs / hop);
+        longRunHops = (int) std::ceil (0.080 * fs / hop);
+        shortRunHops = (int) std::ceil (0.150 * fs / hop);
         backHops    = (int) std::ceil (extendBackMs * 0.001 * fs / hop);
         bridgeHops  = (int) std::ceil (0.080 * fs / hop); // huecos de hasta 80 ms
         displayStride = std::max (1, (int) std::round (0.010 * fs));
@@ -99,7 +102,7 @@ public:
         // alarga hacia atrás hasta su comienzo suave: todo eso tiene que estar
         // decidido antes de que suene, para no dejarla a medias.
         delaySamples = frameSize / 2
-                     + (std::max (longRunHops + maxGap + 1, guardHops + 1) + backHops + fadeHops + 3) * hop;
+                     + (std::max (longRunHops + maxGap + 1, guardHops + 1) + backHops + fadeHops + 1) * hop;
 
         fft.prepare (frameSize * 2);
         spectrum.assign ((size_t) frameSize * 2, {});
@@ -121,6 +124,9 @@ public:
                 acc += (double) window[(size_t) i] * window[(size_t) (i + lag)];
             windowAc[(size_t) lag] = (float) acc;
         }
+        windowAcInv.assign ((size_t) frameSize, 0.0f);
+        for (int lag = 0; lag < frameSize; ++lag)
+            windowAcInv[(size_t) lag] = windowAc[(size_t) lag] > 1.0e-9f ? windowAc[0] / windowAc[(size_t) lag] : 0.0f;
 
         analysisRing.assign ((size_t) frameSize, 0.0f);
         delayRing.assign ((size_t) channels * (size_t) delaySamples, 0.0f);
@@ -137,6 +143,11 @@ public:
         learnProfile.assign ((size_t) roomBins, 0.0f);
         roomSpectrum.assign ((size_t) frameSize * 2, {});
         synthAcc.assign ((size_t) frameSize, 0.0f);
+        roomMag.assign ((size_t) frameSize, 0.0f);
+        magSource = nullptr;
+        phasors.resize (phasorCount);
+        for (int i = 0; i < phasorCount; ++i)
+            phasors[(size_t) i] = std::polar (1.0f, 6.28318530718f * (float) i / (float) phasorCount);
         synthFifo.assign ((size_t) frameSize * 2, 0.0f);
         // Escala para que el ruido sintetizado tenga la misma potencia que la sala.
         synthScale = (float) (std::sqrt (2.0 * frameSize * hop) / windowPower);
@@ -162,6 +173,8 @@ public:
         tailActive = false;
         hopsSinceSibilant = 1 << 20;
         runAfterSibilant = false;
+        lastMarkedHop = -1000000;
+        magSource = nullptr;
         analysisPos = 0;
         delayPos = 0;
         samplesSeen = 0;
@@ -180,6 +193,8 @@ public:
         historyPos = 0;
         inRegion = false;
         skipRegion = false;
+        cacheHop = -1;
+        cacheHopsDone = -1;
         regionStart = 0;
         mask = 0.0f;
         last = {};
@@ -239,6 +254,9 @@ public:
             analysisPos = (analysisPos + 1) % frameSize;
             ++samplesSeen;
 
+            // El room tone se genera a mitad de salto para repartir el trabajo.
+            if (hopCounter == hop / 2 - 1 && samplesSeen > frameSize)
+                synthesiseRoomFrame();
             if (++hopCounter >= hop)
             {
                 hopCounter = 0;
@@ -252,11 +270,11 @@ public:
 
             // 3. Línea de retardo y ganancia.
             const float outGain = settings.listenBreaths ? mask
-                                                         : dbToGain (-reductionDb * mask);
+                                                         : (mask > 0.0f ? dbToGain (-reductionDb * mask) : 1.0f);
             // Room tone: rellena exactamente la potencia de sala que quita la atenuación,
             // así el fondo no "se cae" durante la respiración.
             const float room = nextRoomSample();
-            const float fill = (! settings.listenBreaths && settings.roomMode != 0)
+            const float fill = (! settings.listenBreaths && settings.roomMode != 0 && outGain < 1.0f)
                                    ? room * std::sqrt (std::max (0.0f, 1.0f - outGain * outGain)) : 0.0f;
             float inPeak = 0.0f, outPeak = 0.0f;
             for (int ch = 0; ch < nch; ++ch)
@@ -357,12 +375,21 @@ private:
         if (index < 0) { inRegion = false; return 0.0f; }
 
         const long long h = hopFor (index);
-        if (! maskedHop (h)) { inRegion = false; return 0.0f; }
-
-        // Distancia al final de la región, mirando hacia delante.
-        long long lastHop = h;
-        int ahead = 0;
-        while (ahead < fadeHops && maskedHop (lastHop + 1)) { ++lastHop; ++ahead; }
+        // Las marcas solo cambian al analizar un salto nuevo: se recalcula una vez
+        // por salto, no en cada muestra.
+        if (h != cacheHop || hopsDone != cacheHopsDone)
+        {
+            cacheHop = h;
+            cacheHopsDone = hopsDone;
+            cacheMasked = maskedHop (h);
+            cacheLastHop = h;
+            cacheAhead = 0;
+            if (cacheMasked)
+                while (cacheAhead < fadeHops && maskedHop (cacheLastHop + 1)) { ++cacheLastHop; ++cacheAhead; }
+        }
+        if (! cacheMasked) { inRegion = false; return 0.0f; }
+        const long long lastHop = cacheLastHop;
+        const int ahead = cacheAhead;
 
         if (! inRegion)
         {
@@ -381,7 +408,11 @@ private:
         return (float) (0.5 - 0.5 * std::cos (3.14159265358979323846 * x));
     }
 
-    void setBreath (long long h, bool on) noexcept { breathRing[(size_t) (h % ringSize)] = on ? 1 : 0; }
+    void setBreath (long long h, bool on) noexcept
+    {
+        breathRing[(size_t) (h % ringSize)] = on ? 1 : 0;
+        if (on && h > lastMarkedHop) lastMarkedHop = h;
+    }
     bool softAt (long long h) const noexcept { return known (h) && softRing[(size_t) (h % ringSize)] != 0; }
 
     // Alarga una respiración recién confirmada hacia atrás sobre su comienzo suave
@@ -430,14 +461,22 @@ private:
         const int sibSplit = std::min (fftSize / 2 - 1, (int) (5000.0 / binHz));
         const int sibTop = std::min (fftSize / 2 - 1, (int) (12000.0 / binHz));
 
-        double logSum = 0.0, linSum = 0.0, lowBand = 0.0, highBand = 0.0;
+        // Suma de logaritmos agrupando productos de 8 (un logaritmo cada 8 bins).
+        double logSum = 0.0, linSum = 0.0, lowBand = 0.0, highBand = 0.0, prod = 1.0;
+        int inProd = 0;
         for (int k = 1; k < fftSize / 2; ++k)
         {
             const double p = (double) std::norm (spectrum[(size_t) k]) + 1.0e-20;
-            if (k >= lo && k <= hi) { logSum += std::log (p); linSum += p; }
+            if (k >= lo && k <= hi)
+            {
+                prod *= p;
+                if (++inProd == 8) { logSum += std::log (prod); prod = 1.0; inProd = 0; }
+                linSum += p;
+            }
             if (k >= lo && k < sibSplit) lowBand += p;
             else if (k >= sibSplit && k <= sibTop) highBand += p;
         }
+        if (inProd > 0) logSum += std::log (prod);
         const int bands = hi - lo + 1;
         const float flatness = bands > 0 ? (float) (std::exp (logSum / bands) / (linSum / bands)) : 0.0f;
         f.sibilanceDb = 10.0f * (float) std::log10 ((highBand + 1.0e-20) / (lowBand + 1.0e-20));
@@ -450,6 +489,7 @@ private:
         fft.perform (spectrum.data(), true);
 
         const float r0 = spectrum[0].real();
+        const float invR0 = r0 > 1.0e-12f ? 1.0f / r0 : 0.0f;
         float bestR = 0.0f;
         if (r0 > 1.0e-12f)
         {
@@ -459,7 +499,7 @@ private:
             float prev = 1.0f;
             for (int lag = 1; lag <= maxLag; ++lag)
             {
-                const float r = (spectrum[(size_t) lag].real() / r0) / (windowAc[(size_t) lag] / windowAc[0]);
+                const float r = spectrum[(size_t) lag].real() * invR0 * windowAcInv[(size_t) lag];
                 if (! pastFirstDip)
                 {
                     if (r < 0.0f || r > prev) pastFirstDip = true; // dejamos atrás el lóbulo de lag 0
@@ -591,7 +631,16 @@ private:
                 // Si el aire había caído casi a nada y antes de la nota vuelve a subir,
                 // esa subida es la consonante que abre la sílaba: la respiración acaba
                 // en el mínimo.
-                if (runConfirmed && endsInVoice)
+                // Una racha corta (< 150 ms) que desemboca en la nota es la consonante
+                // que abre la sílaba aunque ya se hubiera confirmado: se desmarca entera
+                // mientras no haya empezado a sonar.
+                const long long playingNow = hopFor (samplesSeen - 1 - delaySamples);
+                if (runConfirmed && endsInVoice && (h - gapHops - runStart + 1) < shortRunHops
+                    && runStart > playingNow + fadeHops + 1)
+                {
+                    for (long long k = runStart; k <= h; ++k) setBreath (k, false);
+                }
+                else if (runConfirmed && endsInVoice)
                 {
                     const long long end = h - gapHops;
                     long long minHop = end;
@@ -615,11 +664,11 @@ private:
             }
         }
 
-        synthesiseRoomFrameAndLearn (f, inTail, protectHops);
+        learnRoom (f, inTail, protectHops);
         last = f;
     }
 
-    void synthesiseRoomFrameAndLearn (const FrameFeatures& f, bool inTail, int protectHops) noexcept
+    void learnRoom (const FrameFeatures& f, bool inTail, int protectHops) noexcept
     {
         // Aprendizaje del room tone: tramas de sala (sin voz, sin cola, sin aire,
         // cerca del ruido de fondo y no silencio digital).
@@ -644,7 +693,6 @@ private:
             }
         }
 
-        synthesiseRoomFrame();
     }
 
     // Genera un salto de ruido con el espectro de la sala (fase aleatoria,
@@ -654,8 +702,31 @@ private:
         const std::vector<float>* prof = nullptr;
         if (settings.roomMode == 2 && learnedValid) prof = &roomProfile;
         else if (settings.roomMode == 1 && autoFrames >= minRoomFrames()) prof = &autoProfile;
+        // Solo hace falta ruido de sala si hay una respiración marcada en lo que
+        // queda por sonar: el resto del tiempo no se calcula (ahorra CPU).
+        const long long playing = hopFor (samplesSeen - 1 - delaySamples);
+        const bool needed = ! settings.listenBreaths && lastMarkedHop >= playing - fadeHops - 4;
+        // Magnitudes: raíz del perfil, recalculada cada 8 saltos (el perfil cambia despacio).
+        if (prof != nullptr && (prof != magSource || --magCountdown <= 0))
+        {
+            magSource = prof;
+            magCountdown = 8;
+            double t = 0.0;
+            for (int k = 1; k < frameSize; ++k)
+            {
+                const float pk = std::max (0.0f, (*prof)[(size_t) k]);
+                roomMag[(size_t) k] = std::sqrt (pk);
+                t += pk;
+            }
+            roomTotal = t;
+        }
+        if (prof != nullptr)
+            roomLevelDb.store (10.0f * (float) std::log10 (std::max (2.0 * roomTotal / (windowPower * frameSize * 2.0), 1.0e-12)),
+                               std::memory_order_relaxed);
+        else
+            roomLevelDb.store (-120.0f, std::memory_order_relaxed);
+        if (! needed) prof = nullptr;
 
-        double total = 0.0;
         if (prof != nullptr)
         {
             const int n2 = frameSize * 2;
@@ -663,10 +734,8 @@ private:
             roomSpectrum[(size_t) frameSize] = {};
             for (int k = 1; k < frameSize; ++k)
             {
-                const float mag = std::sqrt (std::max (0.0f, (*prof)[(size_t) k]));
-                total += (*prof)[(size_t) k];
-                const float ph = 6.28318530718f * nextRandom();
-                roomSpectrum[(size_t) k] = std::polar (mag, ph);
+                const auto& ph = phasors[(size_t) (nextRandomBits() & (phasorCount - 1))];
+                roomSpectrum[(size_t) k] = ph * roomMag[(size_t) k];
                 roomSpectrum[(size_t) (n2 - k)] = std::conj (roomSpectrum[(size_t) k]);
             }
             fft.perform (roomSpectrum.data(), true);
@@ -674,9 +743,6 @@ private:
             for (int i = 0; i < frameSize; ++i)
                 synthAcc[(size_t) i] += roomSpectrum[(size_t) i].real() * window[(size_t) i] * g;
         }
-        // Nivel informativo: potencia media de la sala, en dBFS.
-        roomLevelDb.store (prof != nullptr ? 10.0f * (float) std::log10 (std::max (2.0 * total / (windowPower * frameSize * 2.0), 1.0e-12))
-                                           : -120.0f, std::memory_order_relaxed);
 
         // Los primeros 'hop' valores ya están completos: a la cola de salida.
         const int fifoSize = (int) synthFifo.size();
@@ -689,10 +755,10 @@ private:
         std::fill (synthAcc.end() - hop, synthAcc.end(), 0.0f);
     }
 
-    float nextRandom() noexcept
+    unsigned nextRandomBits() noexcept
     {
         rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
-        return (float) (rng & 0xffffff) / 16777216.0f;
+        return rng >> 8;
     }
 
     float nextRoomSample() noexcept
@@ -715,9 +781,9 @@ private:
     int channels = 2;
     int frameSize = 1024, hop = 256;
     static constexpr int maxGap = 2; // tramas sueltas toleradas dentro de una respiración
-    int confirmHops = 8, longRunHops = 28, bridgeHops = 15, backHops = 23, guardHops = 8, fadeHops = 8, minRegionHops = 6, delaySamples = 0;
+    int confirmHops = 8, longRunHops = 15, shortRunHops = 28, bridgeHops = 15, backHops = 23, guardHops = 8, fadeHops = 8, minRegionHops = 6, delaySamples = 0;
 
-    std::vector<float> window, windowAc, analysisRing, delayRing;
+    std::vector<float> window, windowAc, windowAcInv, analysisRing, delayRing;
     std::vector<std::complex<float>> spectrum;
     std::vector<unsigned char> breathRing, voicedRing, softRing;
     std::vector<float> levelRing;
@@ -730,6 +796,12 @@ private:
     std::vector<float> synthAcc, synthFifo;
     long long synthRead = 0, synthWrite = 0;
     float synthScale = 1.0f;
+    static constexpr int phasorCount = 4096;
+    std::vector<std::complex<float>> phasors;
+    std::vector<float> roomMag;
+    const std::vector<float>* magSource = nullptr;
+    int magCountdown = 0;
+    double roomTotal = 0.0;
     int roomFrames = 0, learnFrames = 0, autoFrames = 0;
     float autoLevelDb = -120.0f;
     bool learning = false, learnedValid = false;
@@ -744,13 +816,15 @@ private:
     bool runConfirmed = false, runAfterSibilant = false;
     int hopsSinceSibilant = 1 << 20;
     float runMaxDb = -120.0f, runTroughDb = -120.0f;
-    long long runTroughHop = 0;
+    long long runTroughHop = 0, lastMarkedHop = -1000000;
     float periodHistory[5] {}, flatHistory[3] {};
     int historyPos = 0;
     float voiceLevelDb = -18.0f, floorDb = 0.0f;
     bool floorInitialised = false;
 
-    bool inRegion = false, skipRegion = false;
+    bool inRegion = false, skipRegion = false, cacheMasked = false;
+    long long cacheHop = -1, cacheHopsDone = -1, cacheLastHop = 0;
+    int cacheAhead = 0;
     long long regionStart = 0;
     float mask = 0.0f;
     FrameFeatures last;

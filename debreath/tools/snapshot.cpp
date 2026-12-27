@@ -40,6 +40,14 @@ int main (int argc, char** argv)
     }
     ed->refresh();
 
+    if (std::getenv ("DEBREATH_PAINT_BENCH") != nullptr)
+    {
+        // Mide lo que cuesta pintar la interfaz (gráfica completa) a escala 2 (Retina).
+        juce::Image img (juce::Image::ARGB, editor->getWidth() * 2, editor->getHeight() * 2, true);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < 30; ++i) { juce::Graphics g (img); g.addTransform (juce::AffineTransform::scale (2.0f)); editor->paintEntireComponent (g, true); }
+        std::printf ("Pintar la interfaz entera: %.1f ms por fotograma\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 30.0);
+    }
     auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
     juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
     out.deleteFile();

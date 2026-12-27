@@ -68,7 +68,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DeBreathProcessor::createLay
                                                        NormalisableRange<float> (0.0f, 24.0f, 0.1f), 9.0f,
                                                        AudioParameterFloatAttributes().withLabel ("dB")));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::fade, 1 }, "Suavizado",
-                                                       NormalisableRange<float> (5.0f, 40.0f, 1.0f), 20.0f,
+                                                       NormalisableRange<float> (5.0f, 30.0f, 1.0f), 20.0f,
                                                        AudioParameterFloatAttributes().withLabel ("ms")));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::listen, 1 }, "Solo respiraciones", false));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::roomMode, 1 }, "Room tone",
