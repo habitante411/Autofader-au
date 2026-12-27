@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MatizGo VERSION 1.0.0)
+project(MatizGo VERSION 1.1.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -43,7 +43,13 @@ juce_add_plugin(MatizGo
     AU_MAIN_TYPE kAudioUnitType_Effect
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
-target_sources(MatizGo PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Texts.cpp)
+# Letra Inter (licencia OFL, en Assets/fonts/LICENSE.txt)
+juce_add_binary_data(MatizGoAssets SOURCES
+    Assets/fonts/Inter-Medium.ttf
+    Assets/fonts/Inter-SemiBold.ttf
+    Assets/fonts/InterDisplay-Bold.ttf)
+
+target_sources(MatizGo PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Night.cpp Source/Texts.cpp)
 target_include_directories(MatizGo PUBLIC Source ${MATIZ_SOURCE})
 target_compile_definitions(MatizGo PUBLIC
     JUCE_WEB_BROWSER=0
@@ -52,6 +58,7 @@ target_compile_definitions(MatizGo PUBLIC
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 target_link_libraries(MatizGo
     PRIVATE
+        MatizGoAssets
         juce::juce_audio_utils
     PUBLIC
         juce::juce_recommended_config_flags

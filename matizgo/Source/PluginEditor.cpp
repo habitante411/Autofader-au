@@ -3,106 +3,98 @@
 
 namespace go
 {
+using namespace night;
 namespace
 {
-    const juce::Colour bg { 0xff16141b }, panel { 0xff201d27 }, well { 0xff0f0d13 }, line { 0xff353041 }, ink { 0xfff4f0f8 }, muted { 0xffb7afc4 }, dim { 0xff8d859b }, ivory { 0xfff1e4c3 };
-    juce::FontOptions font (float size, bool bold = false) { return juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain); }
-    juce::Colour hueFor (double hz) { return juce::Colour::fromHSV (juce::jlimit (0.0f, 1.0f, (float) (std::log (hz / 30) / std::log (16000.0 / 30))) * 0.78f, 0.58f, 1.0f, 1.0f); } // el color dice la frecuencia, como en Matiz
-    juce::Colour colourOf (int problem) { static constexpr double hz[] = { 210, 95, 500, 1100, 2100, 3600, 6800, 12500, 150 }; return hueFor (hz[problem]); }
+    constexpr double centres[] = { 210, 95, 500, 1100, 2100, 3600, 6800, 12500, 150 };
+    juce::Colour colourOf (int problem) { return hue (centres[problem]); }
     bool shownFor (int problem, bool isVoice) { return isVoice || ! (problem == nasal || problem == unclear || problem == esses); } // solo tienen sentido en una voz
-    float block (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& t, float size, juce::Colour c, bool bold = false) // texto con saltos; devuelve lo que ocupa
-    {
-        for (float s = size;; s -= 0.5f)
-        {
-            juce::AttributedString a; a.setWordWrap (juce::AttributedString::byWord); a.setLineSpacing (2); a.append (t, font (s, bold), c); juce::TextLayout l; l.createLayout (a, r.getWidth());
-            if (l.getHeight() > r.getHeight() && s > size - 3) continue; l.draw (g, r); return l.getHeight();
-        }
-    }
-    void menuLook (juce::PopupMenu& m, juce::LookAndFeel& l) { m.setLookAndFeel (&l); }
+    constexpr const char* icons[] = {
+        "M7 9h10l2.5 11h-15zM12 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6", // pesa
+        "M12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4M7.6 7.6a6.2 6.2 0 0 0 0 8.8M16.4 7.6a6.2 6.2 0 0 1 0 8.8M4.6 4.6a10.5 10.5 0 0 0 0 14.8M19.4 4.6a10.5 10.5 0 0 1 0 14.8", // retumbe
+        "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9", // caja
+        "M11 3c0 5.5-5.5 8.500-5.500 12.300 0 1.800 1.400 2.700 3 2.700 0.800 2 2 3 3.500 3s2.700-1 3.500-3c1.600 0 3-0.900 3-2.700 0-1.300-0.800-2.600-1.700-4M9.500 16.500h0.010M14.500 16.500h0.010", // nariz
+        "M4 4.500h16v12h-8.500l-4 3.700v-3.700H4zM10 8.700a2 2 0 1 1 2.600 1.900c-0.500 0.200-0.600 0.500-0.600 1M12 13.800h0.010", // ¿qué dice?
+        "M2.500 12.500l2.500-4 2.700 9 3-14 3 17 2.800-13 2.200 8 2.800-4", // picos
+        "M16.800 7c-0.800-1.700-2.500-2.500-4.700-2.500-2.700 0-4.600 1.300-4.600 3.500 0 4.800 9.500 2.700 9.500 7.700 0 2.400-2.100 3.800-5 3.800-2.500 0-4.300-1-5.100-3", // S
+        "M3 9h11a3 3 0 1 0-3-3M3 13h15a3 3 0 1 1-3 3M3 17h7a2 2 0 1 1-2 2", // viento
+        "M20 4c-7.500 0-12.500 4-12.500 10.500V17M4 20.500l10.500-10.500M7.500 16.500h5.500c4.300-2 6.500-6 7-12.500" }; // pluma
+
     juce::PopupMenu::Options under (juce::Component& c) { return juce::PopupMenu::Options().withTargetComponent (c); }
+
+    // Reparto de la ventana
+    const juce::Rectangle<int> rail { 16, 62, 212, 594 }, outBox { 16, 668, 212, 96 }, plot { 244, 62, 980, 656 };
+    constexpr int cardH = 214, idleH = 74;
 }
 
-//==============================================================================
-Look::Look()
-{
-    const std::pair<int, juce::Colour> c[] = {
-        { juce::PopupMenu::backgroundColourId, panel }, { juce::PopupMenu::textColourId, ink }, { juce::PopupMenu::headerTextColourId, dim }, { juce::PopupMenu::highlightedBackgroundColourId, ivory }, { juce::PopupMenu::highlightedTextColourId, bg },
-        { juce::TooltipWindow::backgroundColourId, panel }, { juce::TooltipWindow::textColourId, ink }, { juce::TooltipWindow::outlineColourId, line },
-        { juce::Slider::textBoxTextColourId, ink }, { juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack }, { juce::Slider::textBoxHighlightColourId, ivory.withAlpha (0.35f) }, { juce::Slider::trackColourId, ivory },
-        { juce::TextEditor::backgroundColourId, well }, { juce::TextEditor::textColourId, ink }, { juce::TextEditor::focusedOutlineColourId, ivory },
-        { juce::TextButton::buttonColourId, panel }, { juce::TextButton::buttonOnColourId, ivory }, { juce::TextButton::textColourOffId, ink }, { juce::TextButton::textColourOnId, bg } };
-    for (auto& [id, col] : c) setColour (id, col);
-}
-void Look::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& c, bool over, bool down)
-{
-    const auto r = b.getLocalBounds().toFloat().reduced (0.75f); const float rad = juce::jmin (12.0f, r.getHeight() * 0.5f);
-    g.setColour ((down ? c.darker (0.15f) : over ? c.brighter (0.08f) : c).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f)); g.fillRoundedRectangle (r, rad);
-    if (! b.getToggleState()) { g.setColour (line); g.drawRoundedRectangle (r, rad, 1); }
-}
-void Look::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool)
-{
-    g.setFont (font (b.getHeight() >= 48 ? 17.0f : 14.0f, true)); g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.4f));
-    g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (10, 2), juce::Justification::centred, b.getHeight() >= 48 ? 2 : 1, 0.75f);
-}
-void Look::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float, juce::Slider::SliderStyle, juce::Slider& s)
-{
-    const float cy = (float) y + (float) h * 0.5f, x0 = (float) x, x1 = (float) (x + w); const auto col = s.findColour (juce::Slider::trackColourId).withMultipliedAlpha (s.isEnabled() ? 1.0f : 0.35f);
-    const double rest = s.getMinimum() < 0 ? 0.0 : s.getMinimum(); const float from = x0 + (float) s.valueToProportionOfLength (rest) * (x1 - x0);
-    g.setColour (line); g.fillRoundedRectangle (x0, cy - 3, x1 - x0, 6, 3); g.setColour (col); g.fillRoundedRectangle (juce::jmin (from, pos), cy - 3, std::abs (pos - from), 6, 3);
-    if (s.getDoubleClickReturnValue() > s.getMinimum() && s.getMinimum() >= 0) { const float r = x0 + (float) s.valueToProportionOfLength (s.getDoubleClickReturnValue()) * (x1 - x0); g.setColour (muted); g.fillRect (r - 1, cy - 9, 2.0f, 18.0f); }
-    g.setColour (ink); g.fillEllipse (juce::Rectangle<float> (16, 16).withCentre ({ pos, cy }));
-}
-
-//============================================================================== Botones de problema
+//============================================================================== Columna de problemas
 ProblemButton::ProblemButton (Processor& proc, int problem) : Button (problemName (problem)), p (proc), index (problem) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
-void ProblemButton::paintButton (juce::Graphics& g, bool over, bool)
+void ProblemButton::update (bool isSelected) { const float a = p.getAmount (index); if (a == amount && isSelected == selected) return; amount = a; selected = isSelected; repaint(); }
+
+static void tile (juce::Graphics& g, juce::Rectangle<float> box, const char* path, juce::Colour ic) { drawIcon (g, path, box.withSizeKeepingCentre (26, 26), ic, 1.9f); }
+void ProblemButton::paintButton (juce::Graphics& g, bool over, bool down)
 {
-    const auto r = getLocalBounds().toFloat().reduced (1.5f); const float a = p.getAmount (index); const bool on = a > 0; const auto col = colourOf (index);
-    g.setColour (on ? col : over ? panel.brighter (0.08f) : panel); g.fillRoundedRectangle (r, 14);
-    g.setColour (selected ? ink : on ? col : line); g.drawRoundedRectangle (r, 14, selected ? 2.5f : 1.0f);
-    auto t = r.reduced (12, 10); const auto foot = t.removeFromBottom (6);
-    g.setColour (on ? bg : ink); g.setFont (font (17, true)); g.drawFittedText (getName(), t.toNearestInt(), juce::Justification::centred, 2, 0.95f);
-    // Debajo, la cantidad
-    if (on) { g.setColour (bg.withAlpha (0.22f)); g.fillRoundedRectangle (foot, 3); g.setColour (bg); g.fillRoundedRectangle (foot.withWidth (juce::jmax (6.0f, foot.getWidth() * a / 150)), 3); }
-    else { g.setColour (col.withAlpha (0.8f)); g.fillRoundedRectangle (foot.withSizeKeepingCentre (22, 4), 2); }
+    const auto r = getLocalBounds().toFloat().reduced (2); const bool on = amount > 0; const auto col = colourOf (index);
+    if (on) { g.setColour (col.withAlpha (selected ? 0.20f : 0.11f)); g.fillRoundedRectangle (r, 16); } else if (over || selected) { g.setColour (juce::Colours::white.withAlpha (0.06f)); g.fillRoundedRectangle (r, 16); }
+    if (selected && on) { g.setColour (col.withAlpha (0.75f)); g.drawRoundedRectangle (r.reduced (0.75f), 16, 1.5f); }
+    const auto box = r.withHeight (46).withSizeKeepingCentre (46, 46).withY (r.getY() + 8);
+    if (on) for (int i = 4; i > 0; --i) { g.setColour (col.withAlpha (0.07f)); g.fillRoundedRectangle (box.expanded ((float) i * 2.5f), 15 + (float) i * 2.5f); }
+    g.setGradientFill ({ col.brighter (0.10f), 0, box.getY(), col.darker (0.10f), 0, box.getBottom(), false }); g.fillRoundedRectangle (down ? box.reduced (1.5f) : box, 15); tile (g, box, icons[index], dark);
+    if (on) { const auto dot = juce::Rectangle<float> (18, 18).withCentre (box.getTopRight().translated (-2, 2)); g.setColour (juce::Colour (0xff1c1e33)); g.fillEllipse (dot.expanded (2)); g.setColour (juce::Colours::white); g.fillEllipse (dot); drawIcon (g, icon::check, dot.reduced (3), dark, 3.4f); }
+    auto t = r.withTrimmedTop (56).withTrimmedBottom (on ? 7 : 2).reduced (3, 0); drawBlock (g, t, getName(), 13, on || over ? ink : juce::Colour (0xffd7daf3), Weight::semi, juce::Justification::centred);
+    if (on) { const auto bar = r.withTrimmedTop (r.getHeight() - 7).withHeight (3).withSizeKeepingCentre (56, 3); g.setColour (juce::Colour (0x24ffffff)); g.fillRoundedRectangle (bar, 1.5f); g.setColour (col); g.fillRoundedRectangle (bar.withWidth (juce::jmax (3.0f, bar.getWidth() * amount / 150)), 1.5f); }
+    if (hasKeyboardFocus (true)) { g.setColour (ink.withAlpha (0.5f)); g.drawRoundedRectangle (r.reduced (0.75f), 16, 1.5f); }
+}
+
+FindButton::FindButton() : Button (tr ("No lo sé, escúchala tú")) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+void FindButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    const auto r = getLocalBounds().toFloat().reduced (2); const bool wide = getWidth() > 140; const float a = isEnabled() ? 1.0f : 0.55f; g.setColour (juce::Colours::white.withAlpha (over ? 0.12f : 0.07f)); g.fillRoundedRectangle (r, 16);
+    auto box = juce::Rectangle<float> (46, 46).withPosition (wide ? r.getX() + 12 : r.getCentreX() - 23, wide ? r.getCentreY() - 23 : r.getY() + 8); if (down) box.reduce (1.5f, 1.5f);
+    juce::ColourGradient c (hue (45).withAlpha (a), box.getX(), box.getY(), hue (14000).withAlpha (a), box.getRight(), box.getBottom(), false); c.addColour (0.25, hue (130).withAlpha (a)); c.addColour (0.5, hue (700).withAlpha (a)); c.addColour (0.75, hue (3000).withAlpha (a)); g.setGradientFill (c); g.fillRoundedRectangle (box, 15); tile (g, box, icon::wand, dark);
+    const auto t = wide ? r.withTrimmedLeft (68).withTrimmedRight (8) : r.withTrimmedTop (56).withTrimmedBottom (2).reduced (3, 0); drawBlock (g, t, getName(), 13, ink.withAlpha (a), Weight::semi, wide ? juce::Justification::centredLeft : juce::Justification::centred);
 }
 
 //============================================================================== Gráfica
 void Graph::paint (juce::Graphics& g)
 {
-    const auto b = getLocalBounds().toFloat(); g.setColour (well); g.fillRoundedRectangle (b, 14); g.saveState(); { juce::Path c; c.addRoundedRectangle (b, 14); g.reduceClipRegion (c); }
-    const auto plot = b.withTrimmedBottom (22); const auto xOf = [&] (double hz) { return plot.getX() + plot.getWidth() * (float) (std::log (hz / 20) / std::log (1000.0)); };
-    const auto yDb = [&] (double db) { return plot.getCentreY() - (float) db * plot.getHeight() / 26; }; // de -12 a +12 dB con margen
-    g.setFont (font (12)); for (double f : { 50., 100., 200., 500., 1000., 2000., 5000., 10000. })
-    {
-        g.setColour (line.withAlpha (0.5f)); g.drawVerticalLine ((int) xOf (f), plot.getY(), plot.getBottom()); g.setColour (dim); g.drawText (f >= 1000 ? juce::String ((int) f / 1000) + "k" : juce::String ((int) f), juce::Rectangle<float> (40, 18).withCentre ({ xOf (f), b.getBottom() - 11 }), juce::Justification::centred);
-    }
-    for (int d : { -6, 0, 6 }) { g.setColour (line.withAlpha (d == 0 ? 1.0f : 0.45f)); g.drawHorizontalLine ((int) yDb (d), plot.getX(), plot.getRight()); g.setColour (dim); g.drawText ((d > 0 ? "+" : "") + juce::String (d) + " dB", juce::Rectangle<float> (plot.getRight() - 52, yDb (d) - 17, 46, 15), juce::Justification::centredRight); }
+    const auto b = getLocalBounds().toFloat(); const float w = b.getWidth(), h = b.getHeight(), zero = h * 0.38f, unit = h * 0.0235f; const bool off = p.getState().getRawParameterValue ("bypass")->load() > 0.5f; const float live = off ? 0.3f : 1.0f;
+    const auto xAt = [&] (double hz) { return xOf (hz, w); }; const auto yDb = [&] (double db) { return zero - (float) db * unit; };
+    for (int d = 20; d <= 10000; d *= 10) for (int m = 1; m < 10 && d * m < 20000; ++m) { if (d * m == 20) continue; const int f = d / 2 * m; if (f <= 20 || f >= 20000) continue; g.setColour (juce::Colours::white.withAlpha (f == 100 || f == 1000 || f == 10000 ? 0.055f : 0.025f)); g.fillRect (xAt (f), 0.0f, 1.0f, h); }
+    g.setFont (font (12)); for (int d : { 12, 9, 6, 3, 0, -3, -6, -9 }) { g.setColour (juce::Colours::white.withAlpha (d == 0 ? 0.13f : 0.035f)); g.fillRect (0.0f, yDb (d), w, 1.0f); g.setColour (dim); g.drawText ((d > 0 ? "+" : "") + juce::String (d) + (d == 0 ? " dB" : ""), juce::Rectangle<float> (w - 60, yDb (d) - 18, 52, 16), juce::Justification::centredRight); }
 
-    const auto shape = [&] (const std::array<float, kPoints>& v) { juce::Path q; q.startNewSubPath (plot.getX(), plot.getBottom()); for (int i = 0; i < kPoints; ++i) { const double hz = pointHz (i), t = juce::jlimit (0.0, 1.0, (v[(size_t) i] + 4.5 * std::log2 (hz / 1000) + 92) / 82); q.lineTo (xOf (hz), plot.getBottom() - (float) t * plot.getHeight()); } q.lineTo (plot.getRight(), plot.getBottom()); q.closeSubPath(); return q; };
-    g.setColour (muted.withAlpha (0.22f)); g.fillPath (shape (p.before));
-    { juce::ColourGradient grad (hueFor (20).withAlpha (0.5f), plot.getX(), 0, hueFor (20000).withAlpha (0.5f), plot.getRight(), 0, false); for (int i = 1; i < 10; ++i) grad.addColour (i / 10.0, hueFor (20 * std::pow (1000.0, i / 10.0)).withAlpha (0.5f)); g.setGradientFill (grad); g.fillPath (shape (p.after)); }
+    // Lo que suena: en gris lo grabado, en color el resultado
+    const auto shape = [&] (const std::array<float, kPoints>& v, bool close) { juce::Path q; for (int i = 0; i < kPoints; ++i) { const double hz = pointHz (i), t = juce::jlimit (0.0, 1.0, (v[(size_t) i] + 4.5 * std::log2 (hz / 1000) + 92) / 82); const juce::Point<float> at { xAt (hz), h + 2 - (float) t * h * 0.86f }; if (i == 0) q.startNewSubPath (at); else q.lineTo (at); } if (close) { q.lineTo (w, h + 3); q.lineTo (0, h + 3); q.closeSubPath(); } return q; };
+    g.setColour (label.withAlpha (0.2f)); g.fillPath (shape (p.before, true));
+    g.setGradientFill (spectrum (0, w, 0.30f * live)); g.fillPath (shape (p.after, true)); g.setGradientFill (spectrum (0, w, 0.85f * live)); g.strokePath (shape (p.after, false), juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
 
-    // Curva: la fija más lo que se mueve en este momento
-    const auto bands = p.activeBands(); juce::Path now;
-    for (int i = 0; i < kPoints; ++i)
-    {
-        const double hz = pointHz (i); double db = 0; for (size_t k = 0; k < bands.size(); ++k) if (bands[k].on) db += matiz::Engine::bandDb (bands[k], hz, bands[k].dyn == Dyn::dynamic ? p.movement ((int) k) : 0);
-        const auto y = juce::jlimit (plot.getY() - 5, plot.getBottom() + 5, yDb (db)); if (i == 0) now.startNewSubPath (xOf (hz), y); else now.lineTo (xOf (hz), y);
-    }
-    g.setColour (ivory); g.strokePath (now, juce::PathStrokeType (2.6f, juce::PathStrokeType::curved));
-
-    // Dónde actúa cada corrección
+    // Curva: lo que hace cada corrección en este momento, y la suma
+    const auto bands = p.activeBands(); std::array<double, kPoints> sum {};
+    const auto toPath = [&] (const std::array<double, kPoints>& db) { juce::Path q; for (int i = 0; i < kPoints; ++i) { const juce::Point<float> at { xAt (pointHz (i)), juce::jlimit (-5.0f, h + 5, yDb (db[(size_t) i])) }; if (i == 0) q.startNewSubPath (at); else q.lineTo (at); } return q; };
     for (int k = 0; k < kProblems; ++k)
     {
-        if (p.getAmount (k) <= 0) continue; const auto& m = bands[(size_t) Processor::slotOf (k, 0)]; double db = 0; for (size_t j = 0; j < bands.size(); ++j) if (bands[j].on) db += matiz::Engine::bandDb (bands[j], m.freq, bands[j].dyn == Dyn::dynamic ? p.movement ((int) j) : 0);
-        const juce::Point<float> c { xOf (m.freq), juce::jlimit (plot.getY() + 8, plot.getBottom() - 8, yDb (db)) }; const bool me = k == selected; const float r = me ? 8.0f : 5.5f;
-        g.setColour (colourOf (k)); g.fillEllipse (juce::Rectangle<float> (r * 2, r * 2).withCentre (c)); if (! me) continue;
-        g.setColour (ink); g.drawEllipse (juce::Rectangle<float> (r * 2, r * 2).withCentre (c), 2); const auto label = problemName (k); g.setFont (font (14, true)); const float w = juce::GlyphArrangement::getStringWidth (font (14, true), label) + 18;
-        const auto tag = juce::Rectangle<float> (w, 24).withCentre ({ juce::jlimit (plot.getX() + w * 0.5f + 6, plot.getRight() - w * 0.5f - 6, c.x), c.y > plot.getY() + 48 ? c.y - 26 : c.y + 26 }); g.setColour (bg.withAlpha (0.9f)); g.fillRoundedRectangle (tag, 8); g.setColour (ink); g.drawText (label, tag, juce::Justification::centred);
+        std::array<double, kPoints> one {}, most {}; bool any = false, moves = false;
+        for (int s = Processor::slotOf (k, 0); s <= Processor::slotOf (k, 1); ++s) { const auto& m = bands[(size_t) s]; if (! m.on) continue; any = true; const bool dyn = m.dyn == Dyn::dynamic; moves |= dyn; for (int i = 0; i < kPoints; ++i) { one[(size_t) i] += matiz::Engine::bandDb (m, pointHz (i), dyn ? p.movement (s) : 0); most[(size_t) i] += matiz::Engine::bandDb (m, pointHz (i), dyn ? m.range : 0); } }
+        if (! any) continue; for (size_t i = 0; i < sum.size(); ++i) sum[i] += one[i];
+        auto fill = toPath (one); fill.lineTo (w, zero); fill.lineTo (0, zero); fill.closeSubPath(); g.setColour (colourOf (k).withAlpha ((k == selected ? 0.30f : 0.15f) * live)); g.fillPath (fill);
+        if (moves && k == selected) { juce::Path dashed; const float len[] = { 4, 5 }; juce::PathStrokeType (1.3f).createDashedStroke (dashed, toPath (most), len, 2); g.setColour (colourOf (k).withAlpha (0.8f * live)); g.fillPath (dashed); } // hasta dónde puede llegar
     }
-    g.restoreState();
+    const auto curve = toPath (sum); const juce::PathStrokeType::JointStyle j = juce::PathStrokeType::curved; if (! off) for (auto [size, alpha] : { std::pair { 24.0f, 0.045f }, { 17.0f, 0.07f }, { 11.0f, 0.12f } }) { g.setGradientFill (spectrum (0, w, alpha)); g.strokePath (curve, juce::PathStrokeType (size, j)); }
+    g.setGradientFill (spectrum (0, w, live)); g.strokePath (curve, juce::PathStrokeType (4, j));
+
+    // Dónde actúa cada una
+    nodes.fill ({ -100, -100 });
+    for (int pass = 0; pass < 2; ++pass) for (int k = 0; k < kProblems; ++k)
+    {
+        if (p.getAmount (k) <= 0 || (k == selected) != (pass == 1)) continue; const double hz = bands[(size_t) Processor::slotOf (k, 0)].freq; const double at = (kPoints - 1) * std::log (hz / 20) / std::log (1000.0); const int i = juce::jlimit (0, kPoints - 2, (int) at); const double db = sum[(size_t) i] + (at - i) * (sum[(size_t) i + 1] - sum[(size_t) i]);
+        const juce::Point<float> c { xAt (hz), juce::jlimit (16.0f, h - 16, yDb (db)) }; nodes[(size_t) k] = c; const bool me = k == selected; const auto col = colourOf (k); const auto disc = [&] (float r) { return juce::Rectangle<float> (r * 2, r * 2).withCentre (c); };
+        if (me) { g.setColour (col.withAlpha (0.6f)); g.drawEllipse (disc (22), 1.5f); } g.setColour (juce::Colours::white); g.fillEllipse (disc (me ? 13.0f : 10.0f)); g.setColour (col); g.fillEllipse (disc (me ? 9.5f : 7.0f)); if (! me) continue;
+        const auto name = problemName (k); const auto f = font (13.5f, Weight::semi); const float tw = widthOf (f, name) + 24; const auto tag = juce::Rectangle<float> (tw, 28).withCentre ({ juce::jlimit (tw * 0.5f + 6, w - tw * 0.5f - 6, c.x), c.y > 170 ? c.y - 42 : c.y + 42 }); g.setColour (juce::Colour (0xf01c1e33)); g.fillRoundedRectangle (tag, 14); g.setColour (col.withAlpha (0.6f)); g.drawRoundedRectangle (tag, 14, 1); g.setColour (ink); g.setFont (f); g.drawText (name, tag, juce::Justification::centred);
+    }
 }
+int Graph::nodeAt (juce::Point<float> at) const { int best = -1; float d = 22; for (int k = 0; k < kProblems; ++k) if (nodes[(size_t) k].getDistanceFrom (at) < d) { d = nodes[(size_t) k].getDistanceFrom (at); best = k; } return best; }
+void Graph::mouseMove (const juce::MouseEvent& e) { setMouseCursor (nodeAt (e.position) >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor); }
+void Graph::mouseDown (const juce::MouseEvent& e) { if (const int k = nodeAt (e.position); k >= 0 && onPick != nullptr) onPick (k); }
 
 //============================================================================== Explicación
 void Card::set (int i, const Story& s, const juce::String& t)
@@ -112,39 +104,56 @@ void Card::set (int i, const Story& s, const juce::String& t)
 }
 void Card::paint (juce::Graphics& g)
 {
-    const auto b = getLocalBounds().toFloat(); g.setColour (panel); g.fillRoundedRectangle (b, 14);
-    if (problem < 0) { const auto r = b.reduced (60, 0); block (g, r.withTrimmedTop (r.getHeight() * 0.5f - 34).withHeight (100), idle, 20, muted, true); return; }
-    const auto col = colourOf (problem); auto r = b.reduced (22, 16); auto head = r.removeFromTop (32); g.setColour (ink); g.setFont (font (23, true)); const auto title = problemName (problem); const float w = juce::GlyphArrangement::getStringWidth (font (23, true), title);
-    g.drawText (title, head, juce::Justification::centredLeft);
-    if (story.badge.isNotEmpty()) { const float bw = juce::GlyphArrangement::getStringWidth (font (13, true), story.badge) + 22; const juce::Rectangle<float> tag (head.getX() + w + 14, head.getCentreY() - 12, bw, 24); g.setColour (col.withAlpha (0.2f)); g.fillRoundedRectangle (tag, 12); g.setColour (col); g.setFont (font (13, true)); g.drawText (story.badge, tag, juce::Justification::centred); }
-    { const auto row = r.removeFromTop (62).withTrimmedTop (12).withHeight (32); g.setColour (muted); g.setFont (font (15, true)); g.drawFittedText (tr ("Cantidad"), row.withWidth (92).toNearestInt(), juce::Justification::centredLeft, 1, 0.75f); }
-    const auto cell = [&] (juce::Rectangle<float> q, const char* name, const juce::String& text) { if (text.isEmpty()) return; g.setColour (col); g.setFont (font (13, true)); g.drawText (tr (name), q.removeFromTop (20), juce::Justification::centredLeft); block (g, q, text, 15, ink); };
-    if (story.cause.isEmpty() && story.tip.isEmpty()) { auto left = r.removeFromLeft (r.getWidth() * 0.6f - 12); r.removeFromLeft (24); cell (left, "Qué he medido", story.measured); cell (r, "Qué hago", story.action); return; }
-    auto top = r.removeFromTop (r.getHeight() * 0.5f); auto tl = top.removeFromLeft (top.getWidth() * 0.5f - 12); top.removeFromLeft (24); auto bl = r.removeFromLeft (r.getWidth() * 0.5f - 12); r.removeFromLeft (24);
-    cell (tl.withTrimmedBottom (8), "Qué he medido", story.measured); cell (top.withTrimmedBottom (8), "Por qué suele pasar", story.cause); cell (bl, "Qué hago", story.action); cell (r, "La próxima vez que grabes", story.tip);
+    const auto b = getLocalBounds().toFloat().reduced ((float) margin); drawPanel (g, b, 18, true);
+    if (problem < 0) { const auto f = font (16, Weight::semi); g.setColour (ink); g.setFont (f); g.drawFittedText (idle, b.reduced (24, 10).toNearestInt(), juce::Justification::centred, 2, 0.85f); return; }
+    const auto col = colourOf (problem), words = hue (centres[problem], 0.42f); auto r = b.reduced (22, 15); r.removeFromLeft (160); // el mando va a la izquierda
+    g.setColour (juce::Colour (0x16ffffff)); g.fillRect (r.getX() - 4, b.getY() + 24, 1.0f, b.getHeight() - 48); r.removeFromLeft (16);
+    auto head = r.removeFromTop (32); g.setColour (col); g.fillEllipse (juce::Rectangle<float> (13, 13).withCentre ({ head.getX() + 7, head.getCentreY() })); head.removeFromLeft (24);
+    const auto f = font (19, Weight::title); const auto title = problemName (problem); g.setColour (ink); g.setFont (f); g.drawText (title, head, juce::Justification::centredLeft); head.removeFromLeft (widthOf (f, title) + 14);
+    if (story.badge.isNotEmpty()) { const auto bf = font (12.5f, Weight::semi); const auto tag = head.withSizeKeepingCentre (head.getWidth(), 24).withWidth (widthOf (bf, story.badge) + 22); g.setColour (col.withAlpha (0.18f)); g.fillRoundedRectangle (tag, 12); g.setColour (words); g.setFont (bf); g.drawText (story.badge, tag, juce::Justification::centred); }
+    r.removeFromTop (12); const auto cell = [&] (juce::Rectangle<float> q, const char* name, const juce::String& text) { if (text.isEmpty()) return; g.setColour (words); g.setFont (font (12.5f, Weight::semi)); g.drawText (tr (name), q.removeFromTop (18), juce::Justification::centredLeft); drawBlock (g, q, text, 13.5f, juce::Colour (0xffdfe2f7)); };
+    const auto halves = [] (juce::Rectangle<float> q, float part) { auto l = q.removeFromLeft (q.getWidth() * part - 12); q.removeFromLeft (24); return std::pair { l, q }; };
+    if (story.cause.isEmpty() && story.tip.isEmpty()) { const auto [l, q] = halves (r, 0.6f); cell (l, "Qué he medido", story.measured); cell (q, "Qué hago", story.action); return; }
+    const auto [tl, tr2] = halves (r.removeFromTop (r.getHeight() * 0.5f), 0.5f); const auto [bl, br] = halves (r, 0.5f);
+    cell (tl.withTrimmedBottom (6), "Qué he medido", story.measured); cell (tr2.withTrimmedBottom (6), "Por qué suele pasar", story.cause); cell (bl, "Qué hago", story.action); cell (br, "La próxima vez que grabes", story.tip);
+}
+
+//============================================================================== Fondo
+void Backdrop::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff0c0d18)); { juce::Graphics::ScopedSaveState keep (g); g.addTransform (juce::AffineTransform::scale (1, 0.56f)); const float cx = getWidth() * 0.6f, cy = getHeight() * 0.3f / 0.56f; g.setGradientFill ({ juce::Colour (0xff1e2040), cx, cy, juce::Colour (0xff0c0d18), cx + 760, cy, true }); g.fillRect (0, 0, getWidth(), (int) (getHeight() / 0.56f) + 1); }
+    const auto f = font (27, Weight::title); const juce::Rectangle<float> logo (28, 12, 200, 38); g.setFont (f); g.setGradientFill (spectrum (logo.getX() - 10, logo.getX() + widthOf (f, "Matiz Go"))); g.drawText ("Matiz Go", logo, juce::Justification::centredLeft);
+    drawPanel (g, rail.toFloat(), 18); drawPanel (g, outBox.toFloat(), 18); g.setColour (ink); g.setFont (font (16, Weight::semi)); g.drawFittedText (tr ("¿Qué le notas?"), rail.withHeight (44).translated (0, 2), juce::Justification::centred, 1, 0.8f);
+    // Frecuencias y zonas con nombre
+    const auto xAt = [] (double hz) { return (float) plot.getX() + Graph::xOf (hz, (float) plot.getWidth()); }; g.setFont (font (12)); g.setColour (dim); for (int hz : { 50, 100, 200, 500, 1000, 2000, 5000, 10000 }) g.drawText (hz >= 1000 ? juce::String (hz / 1000) + " k" : juce::String (hz), juce::Rectangle<float> (50, 16).withCentre ({ xAt (hz), 729 }), juce::Justification::centred);
+    struct Zone { const char* name; double lo, hi; }; for (const auto& z : { Zone { "Graves", 20, 120 }, { "Cuerpo", 120, 350 }, { "Caja|zona", 350, 800 }, { "Medios", 800, 1800 }, { "Presencia", 1800, 5000 }, { "Brillo", 5000, 10000 }, { "Aire", 10000, 20000 } })
+    {
+        const double mid = std::sqrt (z.lo * z.hi); const juce::Rectangle<float> r (xAt (z.lo) + 2, 742, xAt (z.hi) - xAt (z.lo) - 4, 24); g.setColour (hue (mid).withAlpha (0.8f)); g.fillRoundedRectangle (r.withHeight (3), 1.5f); g.setColour (hue (mid, 0.38f, 0.92f)); g.setFont (font (12.5f, Weight::semi)); g.drawFittedText (tr (z.name), r.withTrimmedTop (6).toNearestInt(), juce::Justification::centred, 1, 0.75f);
+    }
 }
 
 //============================================================================== Ventana
-Content::Content (Processor& proc) : p (proc), graph (proc)
+Content::Content (Processor& proc) : p (proc), source ({ tr ("Voz"), tr ("Instrumento") }), listen ({ tr ("Antes"), tr ("Después"), tr ("Solo lo que cambia") }), graph (proc)
 {
     setLookAndFeel (&look);
-    for (auto* c : std::initializer_list<juce::Component*> { &preset, &voice, &instrument, &mic, &language, &size, &findOut, &again, &graph, &card, &remove, &amount, &before, &after, &change, &output }) addAndMakeVisible (c);
+    for (auto* c : std::initializer_list<juce::Component*> { &backdrop, &graph, &card, &preset, &previous, &next, &source, &mic, &size, &language, &power, &findOut, &again, &listen, &amount, &remove, &output }) addAndMakeVisible (c);
     for (int i = 0; i < kProblems; ++i)
     {
         auto& b = problems[(size_t) i]; b = std::make_unique<ProblemButton> (p, i); addAndMakeVisible (*b);
         // Tocar uno apagado lo enciende; uno encendido, enseña su explicación; otra vez, lo apaga
         b->onClick = [this, i] { if (p.getAmount (i) <= 0 || selected == i) p.toggle ((Problem) i); select (i); };
     }
-    preset.onClick = [this] { showPresets(); }; mic.onClick = [this] { showMics(); }; language.onClick = [this] { showLanguages(); }; size.onClick = [this] { showSizes(); };
-    voice.setButtonText (tr ("Voz")); instrument.setButtonText (tr ("Instrumento")); voice.onClick = [this] { p.setSource (true); refresh(); }; instrument.onClick = [this] { p.setSource (false); if (selected >= 0 && ! shownFor (selected, false)) selected = -1; refresh(); };
-    findOut.setButtonText (tr ("No lo sé, escúchala tú")); findOut.setColour (juce::TextButton::buttonColourId, ivory); findOut.setColour (juce::TextButton::textColourOffId, bg);
+    graph.onPick = [this] (int k) { select (k); };
+    preset.chevron = mic.chevron = true; preset.fill = pillStrong; preset.text = juce::Colours::white; preset.onClick = [this] { showPresets(); }; mic.onClick = [this] { showMics(); }; language.onClick = [this] { showLanguages(); }; size.onClick = [this] { showSizes(); };
+    previous.onClick = [this] { choosePreset (juce::jmax (0, p.getCurrentProgram() - 1)); }; next.onClick = [this] { choosePreset (juce::jmin (p.getNumPrograms() - 1, p.getCurrentProgram() + 1)); };
+    const auto name = [] (juce::Button& b, const juce::String& t) { b.setTooltip (t); b.setTitle (t); }; name (previous, tr ("Preset anterior")); name (next, tr ("Preset siguiente")); name (language, tr ("Idioma")); name (size, tr ("Tamaño de la ventana")); name (power, tr ("Enciende o apaga Matiz Go"));
+    power.onClick = [this] { p.setParam ("bypass", p.getState().getRawParameterValue ("bypass")->load() > 0.5f ? 0.0f : 1.0f); refresh(); };
+    source.onPick = [this] (int i) { p.setSource (i == 0); if (i == 1 && selected >= 0 && ! shownFor (selected, false)) selected = -1; resized(); refresh(); };
     findOut.onClick = [this] { selected = -1; p.findOut(); refresh(); };
     again.setButtonText (tr ("Escuchar otra vez")); again.setTooltip (tr ("Olvida lo que ha oído y vuelve a ajustarse a lo que suene ahora")); again.onClick = [this] { p.listenAgain(); refresh(); };
     remove.setButtonText (tr ("Quitar")); remove.onClick = [this] { if (selected >= 0 && p.getAmount (selected) > 0) p.toggle ((Problem) selected); refresh(); };
-    before.setButtonText (tr ("Antes")); after.setButtonText (tr ("Después")); change.setButtonText (tr ("Solo lo que cambia"));
-    before.onClick = [this] { p.monitor = Processor::Monitor::before; refresh(); }; after.onClick = [this] { p.monitor = Processor::Monitor::after; refresh(); }; change.onClick = [this] { p.monitor = Processor::Monitor::change; refresh(); };
-    for (auto* s : { &amount, &output }) { s->setSliderStyle (juce::Slider::LinearHorizontal); s->setTextBoxStyle (juce::Slider::TextBoxRight, false, 70, 24); }
-    amount.setTooltip (tr ("100 % es lo que te recomiendo")); amount.setTitle (tr ("Cantidad")); output.setTitle (tr ("Volumen de salida"));
+    listen.onPick = [this] (int i) { using M = Processor::Monitor; p.monitor = i == 0 ? M::before : i == 1 ? M::after : M::change; refresh(); };
+    amount.setTooltip (tr ("100 % es lo que te recomiendo")); amount.setTitle (tr ("Cantidad")); amount.mark = 100; output.setTitle (tr ("Volumen de salida")); output.setTooltip (tr ("Volumen de salida"));
     outputAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.getState(), "output", output); output.setTextValueSuffix (" dB"); output.setDoubleClickReturnValue (true, 0);
     for (int i = 0; i < kProblems && selected < 0; ++i) if (p.getAmount (i) > 0) selected = i;
     setSize (W, H); refresh();
@@ -153,74 +162,95 @@ Content::~Content() { setLookAndFeel (nullptr); }
 
 void Content::resized()
 {
-    auto r = getLocalBounds().reduced (20, 0); auto head = r.removeFromTop (64).withSizeKeepingCentre (r.getWidth(), 36); head.removeFromLeft (140);
-    preset.setBounds (head.removeFromLeft (230)); head.removeFromLeft (14); voice.setBounds (head.removeFromLeft (110)); head.removeFromLeft (4); instrument.setBounds (head.removeFromLeft (120)); head.removeFromLeft (14);
-    size.setBounds (head.removeFromRight (74)); head.removeFromRight (8); language.setBounds (head.removeFromRight (104)); head.removeFromRight (14); mic.setBounds (head);
-    auto foot = r.removeFromBottom (92).withTrimmedBottom (20).withTrimmedTop (8); before.setBounds (foot.removeFromLeft (130)); foot.removeFromLeft (6); after.setBounds (foot.removeFromLeft (130)); foot.removeFromLeft (14); change.setBounds (foot.removeFromLeft (170));
-    output.setBounds (foot.removeFromRight (260).withTrimmedTop (24));
-    auto left = r.removeFromLeft (420); r.removeFromLeft (20); left.removeFromTop (40);
-    const bool v = p.isVoice(); int n = 0; for (int i = 0; i < kProblems; ++i) n += shownFor (i, v); auto keys = left.removeFromTop (366); const int rows = (n + 2) / 3, h = keys.getHeight() / rows, w = keys.getWidth() / 3; int k = 0;
-    for (int i = 0; i < kProblems; ++i) { auto& b = *problems[(size_t) i]; b.setVisible (shownFor (i, v)); if (b.isVisible()) { b.setBounds (juce::Rectangle<int> (keys.getX() + w * (k % 3), keys.getY() + h * (k / 3), w, h).reduced (4)); ++k; } }
-    left.removeFromTop (8); findOut.setBounds (left.removeFromTop (56).reduced (4, 0)); left.removeFromTop (28); again.setBounds (left.removeFromTop (34).removeFromRight (170).reduced (4, 0));
-    graph.setBounds (r.removeFromTop (220)); r.removeFromTop (12); card.setBounds (r.withTrimmedBottom (8)); const auto c = card.getBounds().reduced (22, 16);
-    remove.setBounds (c.getRight() - 110, c.getY(), 110, 32); amount.setBounds (c.getX() + 100, c.getY() + 44, c.getWidth() - 100, 32);
+    backdrop.setBounds (getLocalBounds()); graph.setBounds (plot);
+    int x = plot.getX(); const auto put = [&] (juce::Component& c, int w, int gap = 8) { c.setBounds (x, 14, w, 34); x += w + gap; }; put (preset, 268); put (previous, 34); put (next, 34, 16); put (source, juce::jmin (230, source.idealWidth()));
+    int right = W - 16; const auto putRight = [&] (juce::Component& c, int w, int gap = 8) { right -= w; c.setBounds (right, 14, w, 34); right -= gap; }; putRight (power, 34); putRight (language, 52); putRight (size, 74); putRight (mic, juce::jmin (260, right - x - 8));
+    // Columna: de dos en dos; el último hueco es «escúchala tú»
+    const bool v = p.isVoice(); int n = 0; for (int i = 0; i < kProblems; ++i) n += shownFor (i, v); const auto keys = rail.withTrimmedTop (46).withHeight (468).reduced (8, 0); const int w = keys.getWidth() / 2, h = keys.getHeight() / 5; int k = 0;
+    const auto place = [&] (int slot, bool full) { return juce::Rectangle<int> (keys.getX() + (full ? 0 : w * (slot % 2)), keys.getY() + h * (slot / 2), full ? w * 2 : w, h); };
+    for (int i = 0; i < kProblems; ++i) { auto& b = *problems[(size_t) i]; b.setVisible (shownFor (i, v)); if (b.isVisible()) b.setBounds (place (k++, false)); }
+    findOut.setBounds (n % 2 == 0 ? place (n, true).withHeight (76) : place (n, false)); again.setBounds (rail.getX() + 12, rail.getBottom() - 42, rail.getWidth() - 24, 32);
+    const int lw = juce::jmin (640, listen.idealWidth()); listen.setBounds (plot.getCentreX() - lw / 2, 74, lw, 36); output.setBounds (outBox.reduced (14, 0).withY (outBox.getY() + 34).withHeight (26)); placeCard();
+}
+void Content::placeCard()
+{
+    const int m = Card::margin; const auto box = selected >= 0 ? plot.reduced (18, 0).withTop (plot.getBottom() - cardH - 12).withHeight (cardH) : juce::Rectangle<int> (680, idleH).withCentre ({ plot.getCentreX(), plot.getBottom() - idleH / 2 - 16 });
+    if (card.getBounds() != box.expanded (m)) card.setBounds (box.expanded (m)); drawn = -1e30; amount.setBounds (box.getX() + 34, box.getY() + 22, 128, 128); remove.setBounds (box.getRight() - 122, box.getY() + 14, 104, 34);
 }
 
 void Content::refresh()
 {
-    const bool v = p.isVoice(); if (voice.getToggleState() != v || instrument.getToggleState() == v) { voice.setToggleState (v, juce::dontSendNotification); instrument.setToggleState (! v, juce::dontSendNotification); resized(); }
+    const bool v = p.isVoice(); source.choose (v ? 0 : 1); if (problems[nasal]->isVisible() != v) resized();
     // Tras «escúchala tú», enseña lo primero que ha encontrado
     if (p.takeNews()) { selected = -1; float worst = -1; for (int i = 0; i < kProblems; ++i) if (p.getAmount (i) > 0 && p.getFix (i).severity > worst) { worst = p.getFix (i).severity; selected = i; } }
-    for (int i = 0; i < kProblems; ++i) { problems[(size_t) i]->selected = i == selected; problems[(size_t) i]->repaint(); }
-    const auto set = [] (juce::TextButton& b, const juce::String& t) { if (b.getButtonText() != t) b.setButtonText (t); };
-    set (preset, p.matchesProgram() ? p.getProgramName (p.getCurrentProgram()) : tr ("Presets")); set (language, lang::nativeName ((int) lang::current())); set (size, juce::String (sizeNow != nullptr ? sizeNow() : 100) + " %");
-    const auto* m = findMic (p.mic); set (mic, m == nullptr ? tr ("Micro") : micName (*m));
-    findOut.setToggleState (false, juce::dontSendNotification); findOut.setEnabled (! p.isSearching());
-    const auto mon = p.monitor.load(); before.setToggleState (mon == Processor::Monitor::before, juce::dontSendNotification); after.setToggleState (mon == Processor::Monitor::after, juce::dontSendNotification); change.setToggleState (mon == Processor::Monitor::change, juce::dontSendNotification);
+    for (int i = 0; i < kProblems; ++i) problems[(size_t) i]->update (i == selected);
+    const auto set = [] (juce::Button& b, const juce::String& t) { if (b.getButtonText() != t) b.setButtonText (t); };
+    set (preset, p.matchesProgram() ? p.getProgramName (p.getCurrentProgram()) : tr ("Presets")); set (language, juce::String (lang::info ((int) lang::current()).code).toUpperCase()); set (size, juce::String (sizeNow != nullptr ? sizeNow() : 100) + " %");
+    const auto* m = findMic (p.mic); set (mic, m == nullptr ? tr ("Micro") : micName (*m)); findOut.setEnabled (! p.isSearching());
+    const bool off = p.getState().getRawParameterValue ("bypass")->load() > 0.5f; if (const auto c = off ? pillStrong : night::power; power.fill != c) { power.fill = c; power.text = off ? faint : juce::Colour (0xff0c1a10); power.repaint(); }
+    const auto mon = p.monitor.load(); listen.choose (mon == Processor::Monitor::before ? 0 : mon == Processor::Monitor::after ? 1 : 2);
     if (selected != attached)
     {
-        attached = selected; amountAtt.reset(); amount.setVisible (selected >= 0); remove.setVisible (selected >= 0);
-        if (selected >= 0) { amountAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.getState(), Processor::amountId (selected), amount); amount.setTextValueSuffix (" %"); amount.setDoubleClickReturnValue (true, 100); amount.setColour (juce::Slider::trackColourId, colourOf (selected)); }
+        attached = selected; amountAtt.reset(); amount.setVisible (selected >= 0); remove.setVisible (selected >= 0); placeCard();
+        if (selected >= 0) { amountAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.getState(), Processor::amountId (selected), amount); amount.setTextValueSuffix (" %"); amount.setDoubleClickReturnValue (true, 100); amount.colour = colourOf (selected); amount.repaint(); }
     }
     if (selected >= 0) remove.setEnabled (p.getAmount (selected) > 0);
     const bool omni = m != nullptr && juce::String (m->pattern).startsWith ("omni");
     card.set (selected, selected < 0 ? Story() : explain ((Problem) selected, p.getFix (selected), p.getAmount (selected), p.isPending (selected) && p.getAmount (selected) > 0, v, omni), p.isSearching() ? tr ("Dale al play para que la oiga") : p.foundNothing() ? tr ("No encuentro ningún problema claro. Si algo te molesta, tócalo tú.") : tr ("Toca lo que notes y te explico qué pasa y cómo lo arreglo."));
-    graph.selected = selected; graph.repaint(); repaint (0, findOut.getBottom(), 460, 70); repaint (0, 610, W, 90);
+    graph.selected = selected;
+    // Repinta solo lo que ha cambiado y se ve: lo que queda tras la ficha, no
+    double now = selected * 7 + (off ? 3 : 0) + p.matchDb.load(); for (size_t i = 0; i < p.after.size(); ++i) now += (double) (i + 1) * (std::round (p.after[i] * 10) * 1.37 + std::round (p.before[i] * 10)); for (int k = 0; k < kProblems * 2; ++k) now += (k + 1) * 3.1 * p.movement (k); for (int k = 0; k < kProblems; ++k) now += (k + 1) * 0.73 * p.getAmount (k) + (k + 5) * (double) p.getFix (k).hz + (k + 3) * (double) p.getFix (k).db;
+    if (now != drawn) { drawn = now; juce::RectangleList<int> area (plot); area.subtract (card.getBounds().reduced (Card::margin + 2)); for (const auto& a : area) repaint (a); }
+    if (const double h = p.heard(); h != heardDrawn) { heardDrawn = h; repaint (rail.withTop (again.getY() - 40)); }
+    if (const double o = output.getValue() * 100 + p.peakOut.load(); o != outDrawn) { outDrawn = o; repaint (outBox); }
 }
 
-void Content::paint (juce::Graphics& g)
+void Content::paintOverChildren (juce::Graphics& g) // lo que cambia solo: cuánto ha oído, el nivel y el aviso
 {
-    g.fillAll (bg); g.setColour (ink); g.setFont (font (25, true)); g.drawText ("Matiz", 20, 14, 80, 36, juce::Justification::centredLeft); const float w = juce::GlyphArrangement::getStringWidth (font (25, true), "Matiz "); g.setColour (ivory); g.drawText ("Go", (int) (20 + w), 14, 60, 36, juce::Justification::centredLeft);
-    g.setColour (ink); g.setFont (font (20, true)); g.drawText (tr ("¿Qué le notas?"), 24, 64, 400, 34, juce::Justification::centredLeft);
-    // Cuánto ha oído
-    const double heard = p.heard(); const juce::Rectangle<float> bar (24, (float) findOut.getBottom() + 10, 412, 8); g.setColour (well); g.fillRoundedRectangle (bar, 4); g.setColour (heard >= 1 ? hueFor (900) : ivory); if (heard > 0.01) g.fillRoundedRectangle (bar.withWidth (juce::jmax (8.0f, bar.getWidth() * (float) heard)), 4);
-    g.setColour (muted); g.setFont (font (14)); g.drawFittedText (heard >= 1 ? tr ("Ya la he oído") : heard > 0.01 ? tr ("Escuchando: {1} %", juce::String (juce::roundToInt (heard * 100))) : tr ("Dale al play para que la oiga"), 24, again.getY(), 234, again.getHeight(), juce::Justification::centredLeft, 2, 0.8f);
-    // Pie
-    const auto n = output.getBounds(); g.drawText (tr ("Volumen de salida"), n.getX(), n.getY() - 24, 190, 20, juce::Justification::centredLeft);
-    const float pk = p.peakOut.load(), db = juce::Decibels::gainToDecibels (pk, -99.0f); g.setColour (db > -0.1f ? juce::Colour (0xffff8e72) : dim); if (db > -90) g.drawText (number (db, 1) + " dB", n.getRight() - 90, n.getY() - 24, 84, 20, juce::Justification::centredRight);
-    const auto c = change.getBounds(); const juce::Rectangle<float> note ((float) c.getRight() + 16, (float) c.getY(), (float) (n.getX() - c.getRight() - 36), (float) c.getHeight()); const float m = p.matchDb.load();
-    block (g, note, tr ("Mismo volumen: «Antes» se ajusta {1} dB para que no te engañe el oído", (m >= 0.05f ? "+" : "") + number (std::abs (m) < 0.05f ? 0 : m, 1)), 13.5f, dim);
+    if (g.clipRegionIntersects (rail))
+    {
+        const double heard = p.heard(); const juce::Rectangle<float> bar ((float) rail.getX() + 16, (float) again.getY() - 13, (float) rail.getWidth() - 32, 5); g.setColour (juce::Colour (0x18ffffff)); g.fillRoundedRectangle (bar, 2.5f);
+        if (heard > 0.01) { juce::Graphics::ScopedSaveState keep (g); g.reduceClipRegion (bar.withWidth (juce::jmax (5.0f, bar.getWidth() * (float) heard)).getSmallestIntegerContainer()); g.setGradientFill (spectrum (bar.getX(), bar.getRight())); g.fillRoundedRectangle (bar, 2.5f); }
+        g.setColour (label); g.setFont (font (12)); g.drawFittedText (heard >= 1 ? tr ("Ya la he oído") : heard > 0.01 ? tr ("Escuchando: {1} %", juce::String (juce::roundToInt (heard * 100))) : tr ("Dale al play para que la oiga"), bar.toNearestInt().withHeight (18).translated (0, -20), juce::Justification::centred, 1, 0.75f);
+    }
+    if (g.clipRegionIntersects (outBox))
+    {
+        const auto r = outBox.reduced (16, 0).toFloat(); g.setColour (label); g.setFont (font (12.5f)); g.drawFittedText (tr ("Volumen de salida"), r.withY (r.getY() + 11).withHeight (18).withTrimmedRight (66).toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
+        const auto o = output.getValue(); g.setColour (ink); g.setFont (font (13, Weight::semi)); g.drawText ((o > 0.05 ? "+" : "") + number (std::abs (o) < 0.05 ? 0 : (float) o, 1) + " dB", r.withY (r.getY() + 11).withHeight (18), juce::Justification::centredRight);
+        const float db = juce::Decibels::gainToDecibels (p.peakOut.load(), -99.0f); const juce::Rectangle<float> bar (r.getX(), r.getBottom() - 25, r.getWidth() - 44, 8); g.setColour (juce::Colour (0x18ffffff)); g.fillRoundedRectangle (bar, 4);
+        if (db > -60) { juce::Graphics::ScopedSaveState keep (g); g.reduceClipRegion (bar.withWidth (juce::jmax (6.0f, bar.getWidth() * juce::jlimit (0.0f, 1.0f, (db + 60) / 60))).getSmallestIntegerContainer()); g.setGradientFill (spectrum (bar.getX(), bar.getRight())); g.fillRoundedRectangle (bar, 4); g.setColour (alarm); if (db > -0.1f) g.fillRoundedRectangle (bar, 4); }
+        g.setColour (db > -0.1f ? alarm : label); g.setFont (font (12)); if (db > -90) g.drawText (number (db, 1), r.withY (bar.getCentreY() - 9).withHeight (18), juce::Justification::centredRight);
+    }
+    if (g.clipRegionIntersects (graph.getBounds()))
+    {
+        const float m = p.matchDb.load(); g.setColour (label); g.setFont (font (12.5f)); g.drawFittedText (tr ("Mismo volumen: «Antes» se ajusta {1} dB para que no te engañe el oído", (m >= 0.05f ? "+" : "") + number (std::abs (m) < 0.05f ? 0 : m, 1)), plot.withY (listen.getBottom() + 5).withHeight (18).reduced (60, 0), juce::Justification::centred, 1, 0.75f);
+        if (selected >= 0) { const auto a = amount.getBounds(); g.setFont (font (13, Weight::semi)); g.setColour (soft); g.drawFittedText (tr ("Cantidad"), a.withY (a.getBottom()).withHeight (18), juce::Justification::centred, 1, 0.75f); g.setFont (font (11.5f)); g.setColour (label); g.drawFittedText (tr ("100 % es lo que te recomiendo"), a.expanded (12, 0).withY (a.getBottom() + 18).withHeight (30), juce::Justification::centredTop, 2, 0.8f); }
+    }
 }
 
 //============================================================================== Menús
+void Content::choosePreset (int i)
+{
+    p.setCurrentProgram (i); p.updateHostDisplay (juce::AudioProcessorListener::ChangeDetails().withProgramChanged (true)); selected = -1; float most = 0; for (int k = 0; k < kProblems; ++k) if (p.getAmount (k) > most) { most = p.getAmount (k); selected = k; } refresh();
+}
 void Content::showPresets()
 {
-    juce::PopupMenu m; menuLook (m, look); m.addSectionHeader (tr ("Presets")); for (int i = 0; i < p.getNumPrograms(); ++i) m.addItem (i + 1, p.getProgramName (i), true, i == p.getCurrentProgram());
-    m.showMenuAsync (under (preset), [safe = SafePointer<Content> (this)] (int r) { if (safe == nullptr || r <= 0) return; safe->p.setCurrentProgram (r - 1); safe->p.updateHostDisplay (juce::AudioProcessorListener::ChangeDetails().withProgramChanged (true)); safe->selected = -1; float most = 0; for (int i = 0; i < kProblems; ++i) if (safe->p.getAmount (i) > most) { most = safe->p.getAmount (i); safe->selected = i; } safe->refresh(); });
+    juce::PopupMenu m; m.setLookAndFeel (&look); m.addSectionHeader (tr ("Presets")); for (int i = 0; i < p.getNumPrograms(); ++i) m.addItem (i + 1, p.getProgramName (i), true, i == p.getCurrentProgram());
+    m.showMenuAsync (under (preset), [safe = SafePointer<Content> (this)] (int r) { if (safe != nullptr && r > 0) safe->choosePreset (r - 1); });
 }
 void Content::showMics()
 {
-    juce::PopupMenu m; menuLook (m, look); m.addItem (1, tr ("No sé cuál es"), true, findMic (p.mic) == nullptr); m.addSeparator(); int i = 2; for (const auto& t : mics::all()) m.addItem (i++, micName (t), true, p.mic == micCode (t));
+    juce::PopupMenu m; m.setLookAndFeel (&look); m.addItem (1, tr ("No sé cuál es"), true, findMic (p.mic) == nullptr); m.addSeparator(); int i = 2; for (const auto& t : mics::all()) m.addItem (i++, micName (t), true, p.mic == micCode (t));
     m.showMenuAsync (under (mic), [safe = SafePointer<Content> (this)] (int r) { if (safe == nullptr || r <= 0) return; safe->p.mic = r == 1 ? juce::String() : micCode (mics::all()[(size_t) r - 2]); safe->refresh(); });
 }
 void Content::showLanguages()
 {
-    juce::PopupMenu m; menuLook (m, look); m.addSectionHeader (tr ("Idioma")); for (int i = 0; i < 10; ++i) m.addItem (i + 1, lang::nativeName (i), true, i == (int) lang::current());
+    juce::PopupMenu m; m.setLookAndFeel (&look); m.addSectionHeader (tr ("Idioma")); for (int i = 0; i < 10; ++i) m.addItem (i + 1, lang::nativeName (i), true, i == (int) lang::current());
     m.showMenuAsync (under (language), [safe = SafePointer<Content> (this)] (int r) { if (safe != nullptr && r > 0) { lang::choose (r - 1); if (safe->onLanguage != nullptr) safe->onLanguage(); } });
 }
 void Content::showSizes()
 {
-    juce::PopupMenu m; menuLook (m, look); m.addSectionHeader (tr ("Tamaño de la ventana")); for (int s : winsize::steps) m.addItem (s, juce::String (s) + " %", true, sizeNow != nullptr && s == sizeNow());
+    juce::PopupMenu m; m.setLookAndFeel (&look); m.addSectionHeader (tr ("Tamaño de la ventana")); for (int s : winsize::steps) m.addItem (s, juce::String (s) + " %", true, sizeNow != nullptr && s == sizeNow());
     m.showMenuAsync (under (size), [safe = SafePointer<Content> (this)] (int r) { if (safe != nullptr && r > 0 && safe->onSize != nullptr) { safe->onSize (r); if (safe != nullptr) safe->refresh(); } });
 }
 
@@ -229,7 +259,7 @@ Editor::Editor (Processor& proc) : AudioProcessorEditor (proc), p (proc)
 {
     addTexts(); const auto start = winsize::initial (Content::W, Content::H, p.viewW, "MatizGo");
     limits.setFixedAspectRatio ((double) Content::W / Content::H); limits.setSizeLimits (Content::W / 2, Content::H / 2, Content::W * 2, Content::H * 2); setConstrainer (&limits); setResizable (true, true);
-    rebuild(); setSize (start.x, start.y); openedW = getWidth(); startTimerHz (30);
+    rebuild(); setSize (start.x, start.y); openedW = getWidth(); startTimerHz (24);
 }
 Editor::~Editor() { stopTimer(); if (getWidth() != openedW) winsize::remember ("MatizGo", juce::roundToInt (100.0 * getWidth() / Content::W)); } // también si se cambió arrastrando la esquina
 void Editor::rebuild()
@@ -240,7 +270,7 @@ void Editor::rebuild()
     content->onLanguage = [safe = SafePointer<Editor> (this)] { juce::MessageManager::callAsync ([safe] { if (safe != nullptr) { safe->rebuild(); safe->p.updateHostDisplay (juce::AudioProcessorListener::ChangeDetails().withParameterInfoChanged (true).withProgramChanged (true)); } }); };
     resized(); content->refresh();
 }
-void Editor::paint (juce::Graphics& g) { g.fillAll (bg); }
+void Editor::paint (juce::Graphics& g) { g.fillAll (juce::Colour (0xff0c0d18)); }
 void Editor::resized()
 {
     if (content == nullptr || getWidth() <= 0) return;

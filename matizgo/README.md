@@ -10,3 +10,5 @@ EQ para quien graba voz y guitarra en casa (AU para Logic Pro). Se parte de lo q
 `Source/dsp/Diagnose.h` es el diagnóstico: compara la voz con el espectro medio del habla (Byrne y otros, 1994) y un instrumento con su propia caída. El motor y lo común (idiomas, tamaño, micros) se usan desde `../matiz/Source`, sin copiarlos.
 
     cmake -B build && cmake --build build && ctest --test-dir build
+
+La letra de la ventana es [Inter](https://rsms.me/inter/), con licencia SIL Open Font License 1.1 (`Assets/fonts/LICENSE.txt`).
