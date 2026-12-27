@@ -1,0 +1,12 @@
+# Matiz Go
+
+EQ para quien graba voz y guitarra en casa (AU para Logic Pro). Se parte de lo que se nota («suena pesada», «le falta aire»), no de una frecuencia: Matiz Go lo busca en la toma, dice cuánto y dónde, explica por qué suele pasar, lo corrige y da un consejo para la próxima grabación. Es un plugin aparte de Matiz (`aufx MtGo Mnul`); los dos conviven.
+
+- **Nueve problemas**, cada uno con su cantidad (automatizable). 100 % es lo recomendado. Con Instrumento se ocultan los tres que solo tienen sentido en una voz.
+- **«No lo sé, escúchala tú»**: enciende como mucho tres cosas, solo las que se miden con claridad.
+- **Antes / Después a la misma sonoridad** (BS.1770) y «Solo lo que cambia». Es solo para escuchar: no entra en el bounce ni se guarda.
+- Si no mide nada raro, lo dice. Sin latencia.
+
+`Source/dsp/Diagnose.h` es el diagnóstico: compara la voz con el espectro medio del habla (Byrne y otros, 1994) y un instrumento con su propia caída. El motor y lo común (idiomas, tamaño, micros) se usan desde `../matiz/Source`, sin copiarlos.
+
+    cmake -B build && cmake --build build && ctest --test-dir build
