@@ -89,6 +89,7 @@ public:
             const double det = s * sxx - sx * sx, m = det > 1e-6 ? (s * sxy - sx * sy) / det : 0, c = (sy - m * sx) / std::max (1.0, s);
             for (int k = 0; k < kGrid; ++k) dev[(size_t) k] = mean[(size_t) k] - (m * std::log2 (gridHz (k)) + c);
         }
+        Curve normal; for (int k = 0; k < kGrid; ++k) normal[(size_t) k] = mean[(size_t) k] - dev[(size_t) k]; // lo esperado en cada zona, sin suavizar
         dev = smooth (dev, 0.25);
 // Cada zona se compara con el resto del sonido, no consigo misma: si no, un exceso ancho se taparía solo.
         const auto rest = [&dev] (double lo, double hi) { std::vector<float> v; for (int k = 0; k < kGrid; ++k) if (gridHz (k) >= lo && gridHz (k) <= hi) v.push_back ((float) dev[(size_t) k]); return percentile (v, 0.5); };
@@ -109,7 +110,7 @@ public:
 
         // Pesada: energía total de 110 a 420 Hz frente al resto. Se mide la zona entera y no un pico: en una voz cantada
         // el pico es la nota, y por sí solo no quiere decir que sobren graves.
-        { const auto zone = [&] (double lo, double hi) { double p = 0, q = 0; for (int k = 0; k < kGrid; ++k) if (gridHz (k) >= lo && gridHz (k) <= hi) { p += std::pow (10, mean[(size_t) k] / 10); q += std::pow (10, (mean[(size_t) k] - dev[(size_t) k]) / 10); } return toDb (p) - toDb (q); };
+        { const auto zone = [&] (double lo, double hi) { double p = 0, q = 0; for (int k = 0; k < kGrid; ++k) if (gridHz (k) >= lo && gridHz (k) <= hi) { p += std::pow (10, mean[(size_t) k] / 10); q += std::pow (10, normal[(size_t) k] / 10); } return toDb (p) - toDb (q); };
           const double lo = std::max (110.0, edge), db = lo < 300 ? zone (lo, 420) - zone (600, 5000) : 0; const Curve wide = smooth (dev, 0.6); double w = 0, c = 0; for (int k = 0; k < kGrid; ++k) if (gridHz (k) >= lo && gridHz (k) <= 420) { const double x = std::max (0.0, wide[(size_t) k]); w += x; c += x * std::log2 (gridHz (k)); }
           const double hz = w > 0 ? std::exp2 (c / w) : 220; band (heavy).q = 0.7f; if (grade (heavy, hz, db, voice ? 5 : 3.5, voice ? 7.5 : 5.5)) { band (heavy).freq = (float) hz; band (heavy).gain = -size (0.5 * db, 2.5, 5.5); } else band (heavy).gain = -1.5f; }
         // Retumba: unas notas graves suenan mucho más que las otras. Se compara cada nota con las demás,
