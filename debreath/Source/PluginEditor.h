@@ -5,8 +5,7 @@
 // Interfaz con el diseño de la maqueta (mismo estilo que AutoFader): cabecera
 // con el modo de escucha, gráfica en tiempo real de la voz con las
 // respiraciones detectadas y la reducción, cuatro tarjetas de control, fila de
-// room tone y panel de reducción. Room tone llega en la fase 3: sus controles
-// se ven atenuados e inactivos hasta entonces.
+// room tone (Off / Auto / Aprendido) y panel de reducción, más menú de presets.
 
 namespace dbui
 {
@@ -38,6 +37,8 @@ public:
     {
         return juce::Font (juce::FontOptions (12.0f, juce::Font::bold));
     }
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return juce::Font (juce::FontOptions (13.0f, juce::Font::bold)); }
+    juce::Font getPopupMenuFont() override { return juce::Font (juce::FontOptions (14.0f)); }
 };
 
 // Selector segmentado (Normal / Solo respiraciones, Off / Auto / Aprendido).
@@ -103,11 +104,15 @@ private:
     dbui::KnobCard reduction   { juce::CharPointer_UTF8 ("REDUCCIÓN"), juce::CharPointer_UTF8 ("Cuánto baja cada respiración"), dbui::colours::amber };
     dbui::KnobCard fade        { "SUAVIZADO", "Fundido de entrada y salida", dbui::colours::grey };
     dbui::KnobCard roomTone    { "ROOM TONE", "Nivel del relleno de sala", dbui::colours::teal };
-    std::unique_ptr<SliderAttachment> sensitivityAtt, reductionAtt, fadeAtt;
+    std::unique_ptr<SliderAttachment> sensitivityAtt, reductionAtt, fadeAtt, roomLevelAtt;
 
-    // Fase 3: visibles con el diseño final, atenuados e inactivos.
     dbui::Segmented roomMode { { "Off", "Auto", "Aprendido" } };
+    std::unique_ptr<juce::ParameterAttachment> roomModeAttachment;
     juce::TextButton learn { "Aprender" };
+    juce::ComboBox presetBox;
+    bool wasLearning = false;
+    juce::String roomStatus;
+    void updateRoomStatus();
 
     // Historia de la gráfica: un punto cada ~10 ms, ventana de ~4 s.
     static constexpr int historySize = 400;

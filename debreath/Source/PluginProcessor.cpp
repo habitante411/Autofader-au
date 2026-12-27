@@ -11,6 +11,50 @@ DeBreathProcessor::DeBreathProcessor()
     reduction   = state.getRawParameterValue (ParamIDs::reduction);
     fade        = state.getRawParameterValue (ParamIDs::fade);
     listen      = state.getRawParameterValue (ParamIDs::listen);
+    roomMode    = state.getRawParameterValue (ParamIDs::roomMode);
+    roomLevel   = state.getRawParameterValue (ParamIDs::roomLevel);
+    savedProfile.reserve (8193); // el hilo de audio copia aquí sin reservar memoria
+    pendingProfile.reserve (8193);
+}
+
+const std::vector<DeBreathPreset>& DeBreathProcessor::presets()
+{
+    // nombre, sensibilidad %, reducción dB, suavizado ms, room tone (0 Off, 1 Auto, 2 Aprendido), nivel room tone dB
+    static const std::vector<DeBreathPreset> list {
+        { "Natural",                   50.0f,  9.0f, 20.0f, 1,  0.0f },
+        { "Suave (apenas se nota)",    45.0f,  6.0f, 30.0f, 1,  0.0f },
+        { "Fuerte",                    60.0f, 15.0f, 15.0f, 1,  0.0f },
+        { "Casi eliminar",             60.0f, 24.0f, 12.0f, 1,  0.0f },
+        { "Voz susurrada / con aire",  35.0f,  8.0f, 25.0f, 1, -2.0f },
+        { "Locución / podcast",        55.0f, 12.0f, 15.0f, 1,  0.0f },
+        { "Directo seco (sin room tone)", 50.0f, 9.0f, 20.0f, 0, 0.0f },
+    };
+    return list;
+}
+
+void DeBreathProcessor::setCurrentProgram (int index)
+{
+    const auto& list = presets();
+    if (index < 0 || index >= (int) list.size()) return;
+    currentProgram = index;
+    const auto& p = list[(size_t) index];
+    auto set = [this] (const char* id, float value)
+    {
+        if (auto* param = state.getParameter (id))
+            param->setValueNotifyingHost (param->convertTo0to1 (value));
+    };
+    set (ParamIDs::sensitivity, p.sensitivity);
+    set (ParamIDs::reduction, p.reductionDb);
+    set (ParamIDs::fade, p.fadeMs);
+    set (ParamIDs::roomMode, (float) p.roomMode);
+    set (ParamIDs::roomLevel, p.roomLevelDb);
+    set (ParamIDs::listen, 0.0f);
+}
+
+const juce::String DeBreathProcessor::getProgramName (int index)
+{
+    const auto& list = presets();
+    return index >= 0 && index < (int) list.size() ? juce::String (juce::CharPointer_UTF8 (list[(size_t) index].name)) : juce::String();
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout DeBreathProcessor::createLayout()
@@ -27,6 +71,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout DeBreathProcessor::createLay
                                                        NormalisableRange<float> (5.0f, 40.0f, 1.0f), 20.0f,
                                                        AudioParameterFloatAttributes().withLabel ("ms")));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::listen, 1 }, "Solo respiraciones", false));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::roomMode, 1 }, "Room tone",
+                                                        StringArray { "Off", "Auto", "Aprendido" }, 1));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::roomLevel, 1 }, "Nivel room tone",
+                                                       NormalisableRange<float> (-12.0f, 6.0f, 0.5f), 0.0f,
+                                                       AudioParameterFloatAttributes().withLabel ("dB")));
     return layout;
 }
 
@@ -42,6 +91,11 @@ void DeBreathProcessor::prepareToPlay (double sampleRate, int)
 {
     engine.prepare (sampleRate, juce::jmax (1, getTotalNumOutputChannels()));
     setLatencySamples (engine.getLatencySamples());
+    {
+        const juce::SpinLock::ScopedLockType lock (profileLock);
+        if (! savedProfile.empty()) engine.setLearnedProfile (savedProfile);
+    }
+    learnedNow.store (engine.hasLearnedProfile());
     breathCount.store (0);
     wasInBreath = false;
 }
@@ -62,7 +116,32 @@ void DeBreathProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     s.reductionDb   = reduction->load();
     s.fadeMs        = fade->load();
     s.listenBreaths = listen->load() > 0.5f;
+    s.roomMode      = juce::jlimit (0, 2, (int) std::lround (roomMode->load()));
+    s.roomLevelDb   = roomLevel->load();
     engine.setSettings (s);
+
+    // Peticiones de la interfaz y perfil cargado del proyecto.
+    if (const int req = learnRequest.load(); req != 0)
+    {
+        if (req == 1) { engine.setLearning (true); learnRequest.store (0); }
+        else
+        {
+            const juce::SpinLock::ScopedTryLockType lock (profileLock);
+            if (lock.isLocked())
+            {
+                engine.setLearning (false);
+                if (engine.hasLearnedProfile()) savedProfile = engine.getLearnedProfileRef(); // mismo tamaño: sin reservar memoria
+                learnRequest.store (0);
+            }
+        }
+    }
+    if (profilePending.load())
+    {
+        const juce::SpinLock::ScopedTryLockType lock (profileLock);
+        if (lock.isLocked()) { engine.setLearnedProfile (pendingProfile); profilePending.store (false); }
+    }
+    learningNow.store (engine.isLearning());
+    learnedNow.store (engine.hasLearnedProfile());
 
     engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), buffer.getNumSamples());
 
@@ -87,14 +166,39 @@ juce::AudioProcessorEditor* DeBreathProcessor::createEditor()
 void DeBreathProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     if (auto xml = state.copyState().createXml())
+    {
+        const juce::SpinLock::ScopedLockType lock (profileLock);
+        if (! savedProfile.empty())
+        {
+            juce::MemoryBlock mb (savedProfile.data(), savedProfile.size() * sizeof (float));
+            xml->setAttribute ("roomProfile", mb.toBase64Encoding());
+        }
         copyXmlToBinary (*xml, destData);
+    }
 }
 
 void DeBreathProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (state.state.getType()))
+        {
+            juce::MemoryBlock mb;
+            std::vector<float> profile;
+            if (mb.fromBase64Encoding (xml->getStringAttribute ("roomProfile")) && mb.getSize() >= sizeof (float))
+            {
+                profile.resize (mb.getSize() / sizeof (float));
+                std::memcpy (profile.data(), mb.getData(), profile.size() * sizeof (float));
+            }
+            xml->removeAttribute ("roomProfile");
             state.replaceState (juce::ValueTree::fromXml (*xml));
+            if (! profile.empty())
+            {
+                const juce::SpinLock::ScopedLockType lock (profileLock);
+                savedProfile = profile;
+                pendingProfile = profile;
+                profilePending.store (true);
+            }
+        }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

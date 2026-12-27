@@ -19,7 +19,6 @@ namespace
              + juce::String (std::abs (v), decimals) + " dB";
     }
 
-    constexpr float futureAlpha = 0.4f; // controles de fases futuras (room tone)
     constexpr float graphFloorDb = -60.0f;
 }
 
@@ -181,26 +180,60 @@ DeBreathEditor::DeBreathEditor (DeBreathProcessor& p)
     sensitivity.format = [] (double v) { return juce::String (juce::roundToInt (v)) + " %"; };
     reduction.format   = [] (double v) { return minusDb (v); };
     fade.format        = [] (double v) { return juce::String (juce::roundToInt (v)) + " ms"; };
-    roomTone.format    = [] (double v) { return minusDb (-v, 0); };
+    roomTone.format    = [] (double v)
+    {
+        return (v > 0.04 ? juce::String ("+") : juce::String()) + (v < -0.04 ? juce::String (juce::CharPointer_UTF8 ("\xe2\x88\x92")) : juce::String())
+             + juce::String (std::abs (v), 1) + " dB";
+    };
 
     sensitivityAtt = std::make_unique<SliderAttachment> (state, ParamIDs::sensitivity, sensitivity.slider);
     reductionAtt   = std::make_unique<SliderAttachment> (state, ParamIDs::reduction,   reduction.slider);
     fadeAtt        = std::make_unique<SliderAttachment> (state, ParamIDs::fade,        fade.slider);
     reduction.slider.onValueChange = [this] { reduction.repaint(); repaint (graphArea); };
 
-    // Room tone (fase 3): mismo aspecto que en la maqueta, atenuado e inactivo.
-    roomTone.slider.setRange (-80.0, -40.0, 1.0);
-    roomTone.slider.setValue (-62.0, juce::dontSendNotification);
-    roomMode.setSelected (1);
-    learn.setColour (juce::TextButton::buttonColourId, dbui::colours::card);
-    learn.setColour (juce::TextButton::textColourOffId, dbui::colours::text);
-    for (auto* c : std::initializer_list<juce::Component*> { &roomTone, &roomMode, &learn })
+    // Room tone: rellena con ruido de la propia sala lo que quita la atenuación,
+    // para que el fondo no se caiga durante la respiración.
+    roomLevelAtt = std::make_unique<SliderAttachment> (state, ParamIDs::roomLevel, roomTone.slider);
+    roomTone.slider.onValueChange = [this] { roomTone.repaint(); };
+    roomTone.slider.setTooltip ("Nivel del relleno respecto al ruido de tu sala (0 dB = el mismo nivel).");
+    if (auto* param = state.getParameter (ParamIDs::roomMode))
     {
-        c->setEnabled (false);
-        c->setAlpha (futureAlpha);
+        roomModeAttachment = std::make_unique<juce::ParameterAttachment> (*param,
+            [this] (float v) { roomMode.setSelected (juce::jlimit (0, 2, juce::roundToInt (v))); updateRoomStatus(); });
+        roomMode.onChange = [this] (int i) { roomModeAttachment->setValueAsCompleteGesture ((float) i); };
+        roomModeAttachment->sendInitialUpdate();
     }
-    learn.setTooltip (juce::CharPointer_UTF8 ("Room tone llega en la próxima fase."));
-    roomTone.slider.setTooltip (juce::CharPointer_UTF8 ("Room tone llega en la próxima fase."));
+    learn.setColour (juce::TextButton::buttonColourId, dbui::colours::card);
+    learn.setColour (juce::TextButton::buttonOnColourId, dbui::colours::teal);
+    learn.setColour (juce::TextButton::textColourOffId, dbui::colours::text);
+    learn.setColour (juce::TextButton::textColourOnId, dbui::colours::bg);
+    learn.setTooltip (juce::CharPointer_UTF8 ("Pulsa, reproduce un trozo con solo ruido de sala (sin voz) y vuelve a pulsar."));
+    learn.onClick = [this]
+    {
+        if (processor.isLearning() || wasLearning) processor.stopLearning();
+        else processor.startLearning();
+    };
+
+    // Presets de fábrica.
+    for (int i = 0; i < processor.getNumPrograms(); ++i)
+        presetBox.addItem (processor.getProgramName (i), i + 1);
+    presetBox.setTextWhenNothingSelected ("Presets");
+    presetBox.setSelectedId (processor.getCurrentProgram() + 1, juce::dontSendNotification);
+    presetBox.onChange = [this]
+    {
+        if (const int id = presetBox.getSelectedId(); id > 0)
+            processor.setCurrentProgram (id - 1);
+    };
+    presetBox.setColour (juce::ComboBox::backgroundColourId, dbui::colours::card);
+    presetBox.setColour (juce::ComboBox::outlineColourId, dbui::colours::border);
+    presetBox.setColour (juce::ComboBox::textColourId, dbui::colours::text);
+    presetBox.setColour (juce::ComboBox::arrowColourId, dbui::colours::muted);
+    lnf.setColour (juce::PopupMenu::backgroundColourId, dbui::colours::header);
+    lnf.setColour (juce::PopupMenu::textColourId, dbui::colours::text);
+    lnf.setColour (juce::PopupMenu::highlightedBackgroundColourId, dbui::colours::amber);
+    lnf.setColour (juce::PopupMenu::highlightedTextColourId, dbui::colours::bg);
+    addAndMakeVisible (presetBox);
+    updateRoomStatus();
 
     for (auto* k : { &sensitivity, &reduction, &fade, &roomTone })
         addAndMakeVisible (k);
@@ -237,6 +270,17 @@ void DeBreathEditor::refresh()
         historyPos = (historyPos + 1) % historySize;
         changed = true;
     }
+
+    // Aprender: al terminar con un perfil válido, pasa a "Aprendido".
+    const bool learningNow = processor.isLearning();
+    if (wasLearning && ! learningNow && processor.hasLearnedProfile())
+        if (auto* param = processor.getState().getParameter (ParamIDs::roomMode))
+            param->setValueNotifyingHost (param->convertTo0to1 (2.0f));
+    if (learningNow != wasLearning) learn.setToggleState (learningNow, juce::dontSendNotification);
+    wasLearning = learningNow;
+    const auto oldStatus = roomStatus;
+    updateRoomStatus();
+    if (roomStatus != oldStatus) repaint (roomRowArea);
 
     const float red = processor.getReductionDb();
     const float in = processor.getInputDb(), out = processor.getOutputDb();
@@ -279,24 +323,40 @@ void DeBreathEditor::paint (juce::Graphics& g)
     paintGraph (g, graphArea.toFloat());
     paintMeter (g, meterArea.toFloat());
 
-    // Fila de room tone (fase 3, atenuada).
-    g.setOpacity (1.0f);
+    // Fila de room tone.
     auto row = roomRowArea;
-    g.setColour (colours::muted.withMultipliedAlpha (futureAlpha + 0.25f));
+    g.setColour (colours::muted);
     g.setFont (sans (11.0f, true));
     g.drawText ("ROOM TONE", row.removeFromLeft (90), juce::Justification::centredLeft);
 
-    auto pill = juce::Rectangle<int> (0, 0, 210, 28).withRightX (roomRowArea.getRight()).withCentre ({ roomRowArea.getRight() - 105, roomRowArea.getCentreY() });
-    g.setColour (colours::card.withMultipliedAlpha (futureAlpha + 0.3f));
+    auto pill = juce::Rectangle<int> (0, 0, 230, 28).withRightX (roomRowArea.getRight()).withCentre ({ roomRowArea.getRight() - 115, roomRowArea.getCentreY() });
+    g.setColour (colours::card);
     g.fillRoundedRectangle (pill.toFloat(), 6.0f);
-    g.setColour (colours::border);
+    g.setColour (processor.isLearning() ? colours::teal : colours::border);
     g.drawRoundedRectangle (pill.toFloat().reduced (0.5f), 6.0f, 1.0f);
-    g.setColour (colours::text.withMultipliedAlpha (futureAlpha + 0.1f));
+    g.setColour (colours::text);
     g.setFont (mono (12.0f, true));
-    g.drawText (juce::CharPointer_UTF8 ("Próxima fase"), pill, juce::Justification::centred);
-    g.setColour (colours::muted.withMultipliedAlpha (futureAlpha + 0.25f));
+    g.drawText (roomStatus, pill, juce::Justification::centred);
+    g.setColour (colours::muted);
     g.setFont (sans (11.0f));
     g.drawText ("Perfil de sala", pill.withWidth (100).translated (-112, 0), juce::Justification::centredRight);
+}
+
+void DeBreathEditor::updateRoomStatus()
+{
+    const int mode = roomMode.getSelected();
+    const float lvl = processor.getRoomLevelDb();
+    const auto db = [] (float v) { return juce::String (juce::CharPointer_UTF8 ("\xe2\x88\x92")) + juce::String (juce::roundToInt (std::abs (v))) + " dB"; };
+    if (processor.isLearning())
+        roomStatus = "Escuchando sala " + juce::String (juce::roundToInt (100.0f * processor.getLearnProgress())) + " %";
+    else if (mode == 0)
+        roomStatus = "Sin relleno";
+    else if (mode == 2 && ! processor.hasLearnedProfile())
+        roomStatus = juce::CharPointer_UTF8 ("Pulsa Aprender");
+    else if (lvl <= -119.0f)
+        roomStatus = juce::CharPointer_UTF8 ("Auto: esperando sala");
+    else
+        roomStatus = juce::String (mode == 2 ? "Aprendido " : "Auto ") + db (lvl);
 }
 
 void DeBreathEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
@@ -508,6 +568,7 @@ void DeBreathEditor::resized()
     headerArea = area.removeFromTop (56);
     listenMode.setBounds (juce::Rectangle<int> (0, 0, 236, 36).withRightX (headerArea.getRight() - 20)
                               .withY (headerArea.getCentreY() - 18));
+    presetBox.setBounds (juce::Rectangle<int> (190, headerArea.getCentreY() - 15, 240, 30));
 
     auto content = area.reduced (20, 16);
     meterArea = content.removeFromRight (150);

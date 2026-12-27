@@ -65,6 +65,15 @@ static void testScene (double fs)
         std::snprintf (msg, sizeof msg, "Respiración %zu atenuada en el centro: %.1f dB (esperado -9 ±1,5)", i + 1, g);
         check (g < -7.5 && g > -10.5, msg);
     }
+    // Respiración entera: atenuada de principio a fin (salvo los fundidos).
+    for (size_t i = 0; i < sc.breaths.size(); ++i)
+    {
+        const auto& b = sc.breaths[i];
+        const double g = gainDb (sc.audio, out, latency, fs, b.start + 0.03, b.end - 0.03);
+        char msg[160];
+        std::snprintf (msg, sizeof msg, "Respiración %zu atenuada entera: %.1f dB (esperado < -7)", i + 1, g);
+        check (g < -7.0, msg);
+    }
     for (size_t i = 0; i < sc.voice.size(); ++i)
     {
         const auto& v = sc.voice[i];
@@ -131,6 +140,33 @@ static void testScene (double fs)
     check (gv < -40.0, msg);
     std::snprintf (msg, sizeof msg, "Escucha: respiración presente %.2f dB (esperado > -1)", gb);
     check (gb > -1.0, msg);
+
+    // Room tone: con 24 dB de reducción, lo que añade el relleno en la respiración
+    // es la potencia de sala que se ha quitado (el fondo no se cae).
+    {
+        debreath::Settings r = s;
+        r.listenBreaths = false;
+        r.reductionDb = 24.0f;
+        r.roomMode = 0;
+        const auto off = run (sc.audio, fs, r, latency);
+        r.roomMode = 1;
+        const auto on = run (sc.audio, fs, r, latency);
+        const auto& br = sc.breaths[2];
+        double pOff = 0, pOn = 0, pRoom = 0;
+        const size_t i0 = (size_t) ((br.start + 0.1) * fs), i1 = (size_t) ((br.end - 0.1) * fs);
+        for (size_t i = i0; i < i1; ++i)
+        {
+            pOff += (double) off[i + (size_t) latency] * off[i + (size_t) latency];
+            pOn += (double) on[i + (size_t) latency] * on[i + (size_t) latency];
+        }
+        const size_t r0 = (size_t) (0.05 * fs), r1 = (size_t) (0.35 * fs); // sala sola al principio
+        for (size_t i = r0; i < r1; ++i) pRoom += (double) sc.audio[i] * sc.audio[i];
+        const double added = 10.0 * std::log10 (std::max ((pOn - pOff) / (double) (i1 - i0), 1e-20));
+        const double room = 10.0 * std::log10 (pRoom / (double) (r1 - r0));
+        char msg[160];
+        std::snprintf (msg, sizeof msg, "Room tone rellena la sala: %.1f dB añadidos, sala %.1f dB (esperado ±2,5)", added, room);
+        check (std::abs (added - room) < 2.5, msg);
+    }
 
     // Reducción 0 dB: la salida es la entrada retrasada, muestra a muestra.
     s.listenBreaths = false;

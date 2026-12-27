@@ -10,7 +10,18 @@ namespace ParamIDs
     inline constexpr auto reduction   = "reduction";
     inline constexpr auto fade        = "fade";
     inline constexpr auto listen      = "listen";
+    inline constexpr auto roomMode    = "roomMode";
+    inline constexpr auto roomLevel   = "roomLevel";
 }
+
+// Presets de fábrica (Logic los muestra en su menú de ajustes y la interfaz en el suyo).
+struct DeBreathPreset
+{
+    const char* name;
+    float sensitivity, reductionDb, fadeMs;
+    int roomMode;
+    float roomLevelDb;
+};
 
 class DeBreathProcessor : public juce::AudioProcessor
 {
@@ -30,10 +41,11 @@ public:
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    static const std::vector<DeBreathPreset>& presets();
+    int getNumPrograms() override { return (int) presets().size(); }
+    int getCurrentProgram() override { return currentProgram; }
+    void setCurrentProgram (int index) override;
+    const juce::String getProgramName (int index) override;
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
@@ -49,6 +61,15 @@ public:
     // Solo para leer la gráfica (getDisplayWriteCount / getDisplayPoint son atómicos).
     const debreath::BreathEngine& getEngine() const noexcept { return engine; }
 
+    // Room tone: aprender el perfil de la sala (se pide desde la interfaz y lo
+    // aplica el hilo de audio al empezar el siguiente bloque).
+    void startLearning() noexcept { learnRequest.store (1); }
+    void stopLearning() noexcept { learnRequest.store (2); }
+    bool isLearning() const noexcept { return learningNow.load(); }
+    float getLearnProgress() const noexcept { return engine.getLearnProgress(); }
+    bool hasLearnedProfile() const noexcept { return learnedNow.load(); }
+    float getRoomLevelDb() const noexcept { return engine.getRoomLevelDb(); }
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
@@ -59,6 +80,17 @@ private:
     std::atomic<float>* reduction   = nullptr;
     std::atomic<float>* fade        = nullptr;
     std::atomic<float>* listen      = nullptr;
+    std::atomic<float>* roomMode    = nullptr;
+    std::atomic<float>* roomLevel   = nullptr;
+
+    int currentProgram = 0;
+    std::atomic<int> learnRequest { 0 };
+    std::atomic<bool> learningNow { false }, learnedNow { false };
+    // Perfil aprendido: se guarda con el proyecto. El hilo de audio lo copia al
+    // motor (o desde él) solo si consigue el cerrojo sin esperar.
+    juce::SpinLock profileLock;
+    std::vector<float> savedProfile, pendingProfile;
+    std::atomic<bool> profilePending { false };
 
     std::atomic<float> reductionDb { 0.0f };
     std::atomic<float> inputDb { -100.0f };
