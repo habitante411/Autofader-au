@@ -133,7 +133,7 @@ public:
         { std::vector<std::pair<float, const Frame*>> v; const auto l = levels (band (esses)); for (size_t i = 0; i < n; ++i) v.push_back ({ l[i], use[i] }); std::sort (v.begin(), v.end(), [] (auto& a, auto& b) { return a.first > b.first; });
           Curve hot {}; const size_t m = std::max<size_t> (3, n / 25); for (int k = 0; k < kGrid; ++k) { double p = 0; for (size_t i = 0; i < m; ++i) p += std::pow (10, (*v[i].second)[(size_t) k] / 10); hot[(size_t) k] = toDb (p / (double) m); }
           const int k = peakOf (smooth (hot, 0.3), 4800, 9500); band (esses).freq = (float) gridHz (k); const auto w = levels (band (esses)); const double top97 = percentile (w, 0.97), midway = percentile (w, 0.5);
-          const bool found = grade (esses, gridHz (k), top97 + 10, 4, 7); band (esses).threshold = (float) std::clamp (std::max (midway + 4, top97 - 14), -78.0, 18.0); band (esses).q = found ? 0.9f : 1.3f; band (esses).range = found ? -size (1.3 * (top97 + 10), 6, 12) : -4.0f;
+          const bool found = grade (esses, gridHz (k), top97 + 10, 4, 7); band (esses).threshold = (float) std::clamp (std::max (midway + 3, top97 - 17), -78.0, 18.0); band (esses).q = found ? 0.9f : 1.3f; band (esses).range = found ? -size (1.3 * (top97 + 10), 6, 12) : -4.0f;
           int on = 0; for (float x : w) if (x > band (esses).threshold + 2) ++on; out[esses].percent = 100.0f * (float) on / (float) n; }
         // Áspera y eses a menos de media octava se pisan: cada una algo menos, para que juntas no apaguen las consonantes
         if (out[harsh].level != Fix::Level::notFound && out[esses].level != Fix::Level::notFound && std::abs (std::log2 (band (esses).freq / band (harsh).freq)) < 0.5f) { band (harsh).range *= 0.75f; band (esses).range *= 0.75f; }
@@ -142,6 +142,11 @@ public:
           const double up = [&] { double p = 0; for (int k = 0; k < kGrid; ++k) if (gridHz (k) >= 9500) p += std::pow (10, mean[(size_t) k] / 10); return toDb (p); }(); if (up < -52) { out[noAir].level = Fix::Level::empty; band (noAir).freq = 5500; band (noAir).gain = 1.5f; } }
         // Fina: le falta cuerpo
         { const double db = rest (450, 4000) - average (std::max (120.0, edge), std::max (300.0, edge * 1.5)); if (grade (thin, std::clamp (edge * 1.3, 150.0, 260.0), db, 5.5, 9)) band (thin).gain = size (0.65 * db, 3, 6.5); else band (thin).gain = 2; band (thin).freq = (float) std::clamp (edge * 1.3, 150.0, 260.0); }
+        // Fuerza elegida de oído por Manuel (27-12-2026). El aire no sube más: junto a «pesada» sacaría las eses.
+        // 12 dB es lo máximo que se guarda en un proyecto.
+        // «Pesada» y «caja» pegadas ya suman mucho entre las dos: con más, los medios quedan ásperos.
+        const bool together = out[heavy].level != Fix::Level::notFound && out[boxy].level != Fix::Level::notFound && std::abs (std::log2 (band (boxy).freq / band (heavy).freq)) < 1.1f;
+        for (int p = 0; p < kProblems; ++p) if (p != noAir && ! (together && (p == heavy || p == boxy))) for (auto& b : out[(size_t) p].bands) { b.gain = std::clamp (b.gain * 1.3f, -12.0f, 12.0f); b.range = std::clamp (b.range * 1.3f, -12.0f, 12.0f); }
         return out;
     }
 
