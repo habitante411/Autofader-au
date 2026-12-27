@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "shared/MicTypes.h"
 using namespace matiz;
 
 //============================================================================== Texto
@@ -99,41 +100,42 @@ juce::AudioProcessorValueTreeState::ParameterLayout MatizProcessor::createLayout
     const auto choice = [&layout] (const String& id, const String& name, StringArray items, int def, bool automatable = true) { layout.add (std::make_unique<AudioParameterChoice> (ParameterID { id, 1 }, name, items, def, AudioParameterChoiceAttributes().withAutomatable (automatable))); };
     const auto toggle = [&layout] (const String& id, const String& name, bool def = false) { layout.add (std::make_unique<AudioParameterBool> (ParameterID { id, 1 }, name, def)); };
 
-    choice (ParamIDs::phase, "Fase", { "Latencia cero", "Natural", "Lineal" }, 0, false);
-    choice (ParamIDs::resolution, u ("Resolución lineal"), { "Baja", "Media", "Alta", u ("Máxima") }, 1, false);
-    choice (ParamIDs::character, u ("Carácter"), { "Limpio", "Sutil", u ("Cálido") }, 0);
-    add (ParamIDs::drive, "Empuje", steps (0, 24, 0.1), 6, "dB", 1);
-    add (ParamIDs::scale, "Escala", steps (0, 200, 0.1), 100, "%", 0);
-    add (ParamIDs::output, "Salida", steps (-24, 24, 0.01), 0, "dB", 1);
-    add (ParamIDs::balance, "Balance", steps (-100, 100, 1), 0, "%", 0);
-    toggle (ParamIDs::autoGain, "Autoganancia"); toggle (ParamIDs::invert, "Invertir fase"); toggle (ParamIDs::qLink, u ("Q analógico")); toggle (ParamIDs::bypass, "Bypass");
+    // Nombres en el idioma elegido al cargar el plugin. Logic guarda la automatización por identificador, no por nombre.
+    choice (ParamIDs::phase, tr ("Modo de fase"), { tr ("Latencia cero"), tr ("Natural"), tr ("Lineal") }, 0, false);
+    choice (ParamIDs::resolution, tr ("Resolución lineal"), { tr ("Baja"), tr ("Media"), tr ("Alta"), tr ("Máx.") }, 1, false);
+    choice (ParamIDs::character, tr ("Carácter"), { tr ("Limpio"), tr ("Sutil"), tr ("Cálido") }, 0);
+    add (ParamIDs::drive, tr ("Empuje"), steps (0, 24, 0.1), 6, "dB", 1);
+    add (ParamIDs::scale, tr ("Escala"), steps (0, 200, 0.1), 100, "%", 0);
+    add (ParamIDs::output, tr ("Salida"), steps (-24, 24, 0.01), 0, "dB", 1);
+    add (ParamIDs::balance, tr ("Balance"), steps (-100, 100, 1), 0, "%", 0);
+    toggle (ParamIDs::autoGain, tr ("Autoganancia")); toggle (ParamIDs::invert, tr ("Invertir fase")); toggle (ParamIDs::qLink, tr ("Q analógico")); toggle (ParamIDs::bypass, tr ("Bypass"));
 
     for (int b = 0; b < kBands; ++b)
     {
         const auto id = [b] (int f) { return ParamIDs::band (b, f); };
-        const auto nm = [b] (const char* w) { return "B" + String (b + 1) + " " + u (w); };
-        toggle (id (fOn), nm ("activa"));
-        choice (id (fShape), nm ("forma"), { "Campana", "Estante graves", "Estante agudos", "Corte de graves", "Corte de agudos", "Muesca", "Paso banda", u ("Estante inclinado"), u ("Inclinación"), "Pasa todo" }, 0);
-        addHz (id (fHz), nm ("frecuencia"), 10, 30000, 1000);
-        add (id (fGain), nm ("ganancia"), steps (-30, 30, 0.01), 0, "dB", 2);
+        const auto nm = [b] (const char* w) { return "B" + String (b + 1) + " " + tr (w); };
+        toggle (id (fOn), nm ("Activa"));
+        choice (id (fShape), nm ("Forma"), { tr ("Campana"), tr ("Estante de graves"), tr ("Estante de agudos"), tr ("Corte de graves"), tr ("Corte de agudos"), tr ("Muesca"), tr ("Paso banda"), tr ("Estante inclinado"), tr ("Inclinación"), tr ("Pasa todo (solo fase)") }, 0);
+        addHz (id (fHz), nm ("Frecuencia"), 10, 30000, 1000);
+        add (id (fGain), nm ("Ganancia"), steps (-30, 30, 0.01), 0, "dB", 2);
         add (id (fQ), nm ("Q"), logRange (0.05f, 40), 1, "", 2);
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id (fSlope), 1 }, nm ("pendiente"), steps (6, 97, 0.1), 12.0f, AudioParameterFloatAttributes()
-            .withStringFromValueFunction ([] (float v, int) { return v >= kWallSlope ? String ("Muro") : String (v, std::abs (v - std::round (v)) < 0.05f ? 0 : 1) + " dB/oct"; })
-            .withValueFromStringFunction ([] (const String& t) { return t.trim().startsWithIgnoreCase ("m") ? 97.0f : t.replaceCharacter (',', '.').getFloatValue(); })));
-        choice (id (fPlace), nm ("canal"), { u ("Estéreo"), "Izquierda", "Derecha", "Medio", "Lados" }, 0);
-        choice (id (fDyn), nm ("modo"), { "Fija", u ("Dinámica"), "Espectral" }, 0);
-        add (id (fRange), nm ("movimiento"), steps (-30, 30, 0.1), 0, "dB", 1);
-        add (id (fThresh), nm ("umbral"), steps (-80, 20, 0.1), -30, "dB", 1);
-        add (id (fAttack), nm ("ataque"), logRange (0.5f, 500), 15, "ms", 1);
-        add (id (fRelease), nm ("recuperación"), logRange (5, 3000), 150, "ms", 0);
-        toggle (id (fRelative), nm ("umbral relativo"));
-        toggle (id (fBelow), nm ("actúa por debajo"));
-        choice (id (fReact), nm ("reacciona a"), { "Todo", "Ataques", "Cuerpo" }, 0);
-        toggle (id (fExt), nm ("cadena lateral"));
-        toggle (id (fFree), nm ("detector libre"));
-        addHz (id (fScLow), nm ("detector desde"), 20, 20000, 200);
-        addHz (id (fScHigh), nm ("detector hasta"), 20, 20000, 5000);
-        add (id (fDensity), nm ("detalle"), steps (0, 100, 0.1), 60, "%", 0);
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id (fSlope), 1 }, nm ("Pendiente"), steps (6, 97, 0.1), 12.0f, AudioParameterFloatAttributes()
+            .withStringFromValueFunction ([] (float v, int) { return v >= kWallSlope ? tr ("Muro") : String (v, std::abs (v - std::round (v)) < 0.05f ? 0 : 1) + " dB/oct"; })
+            .withValueFromStringFunction ([] (const String& t) { return ! t.containsAnyOf ("0123456789") ? 97.0f : t.replaceCharacter (',', '.').getFloatValue(); })));
+        choice (id (fPlace), nm ("Canal"), { tr ("Estéreo"), tr ("Izquierda"), tr ("Derecha"), tr ("Medio"), tr ("Lados") }, 0);
+        choice (id (fDyn), nm ("Modo"), { tr ("Fija"), tr ("Dinámica"), tr ("Espectral") }, 0);
+        add (id (fRange), nm ("Movimiento"), steps (-30, 30, 0.1), 0, "dB", 1);
+        add (id (fThresh), nm ("Umbral"), steps (-80, 20, 0.1), -30, "dB", 1);
+        add (id (fAttack), nm ("Ataque"), logRange (0.5f, 500), 15, "ms", 1);
+        add (id (fRelease), nm ("Recuperación"), logRange (5, 3000), 150, "ms", 0);
+        toggle (id (fRelative), nm ("Umbral relativo"));
+        toggle (id (fBelow), nm ("Actúa por debajo"));
+        choice (id (fReact), nm ("Reacciona a"), { tr ("Todo"), tr ("Ataques"), tr ("Cuerpo") }, 0);
+        toggle (id (fExt), nm ("Cadena lateral"));
+        toggle (id (fFree), nm ("Detector libre"));
+        addHz (id (fScLow), nm ("Detector desde"), 20, 20000, 200);
+        addHz (id (fScHigh), nm ("Detector hasta"), 20, 20000, 5000);
+        add (id (fDensity), nm ("Detalle"), steps (0, 100, 0.1), 60, "%", 0);
     }
     return layout;
 }
@@ -162,8 +164,8 @@ namespace
             { "Voz: solo eses", { dyn (7000, -8, 1.2f, -13, 1, 50) } },
             { "Voz: proximidad controlada", { mk (Shape::lowCut, 70, 0, flat, 12), dyn (160, -6, 0.8f, -7, 25, 250, Dyn::dynamic, Shape::lowShelf) } },
             { "Voz: resonancias", { mk (Shape::lowCut, 70, 0, flat, 12), dyn (2000, -8, 0.3f, 7, 8, 120, Dyn::spectral) } },
-            { "SM58: presencia y aire", { mk (Shape::lowCut, 90, 0, flat, 18), mk (Shape::bell, 300, -2), mk (Shape::highShelf, 8000, 3.5f, flat), dyn (4500, -4, 1.3f, -13, 5, 90) } },
-            { "SM57: ampli de guitarra", { mk (Shape::lowCut, 90, 0, flat, 24), dyn (3300, -5, 1.2f, 7, 8, 100, Dyn::spectral), mk (Shape::highCut, 9500, 0, flat, 18) } },
+            { "Voz con dinámico: presencia y aire", { mk (Shape::lowCut, 90, 0, flat, 18), mk (Shape::bell, 300, -2), mk (Shape::highShelf, 8000, 3.5f, flat), dyn (4500, -4, 1.3f, -13, 5, 90) } },
+            { "Ampli de guitarra con dinámico", { mk (Shape::lowCut, 90, 0, flat, 24), dyn (3300, -5, 1.2f, 7, 8, 100, Dyn::spectral), mk (Shape::highCut, 9500, 0, flat, 18) } },
             { "Guitarra acústica", { mk (Shape::lowCut, 75, 0, flat, 12), dyn (190, -5, 1.3f, -9, 20, 250), dyn (2800, -4, 0.8f, 8, 10, 150, Dyn::spectral), mk (Shape::highShelf, 10000, 1.5f, flat) } },
             { "Bajo: nota estable", { mk (Shape::lowCut, 32, 0, flat, 24), dyn (90, -5, 0.9f, -4, 20, 180), mk (Shape::bell, 800, 1.5f, 0.9f) } },
             { "Bombo: golpe", { mk (Shape::lowCut, 28, 0, flat, 24), mk (Shape::bell, 60, 2), mk (Shape::bell, 350, -3), [] { auto b = dyn (3500, 5, 0.9f, -28, 1, 40); b.react = React::attacks; return b; }() } },
@@ -171,19 +173,19 @@ namespace
             { "Mezcla: suave", { dyn (250, -1.5f, 0.6f, -7, 30, 300), dyn (3500, -2, 0.7f, -14, 15, 200), mk (Shape::highShelf, 12000, 1, flat) } },
             { "Mezcla: graves en el centro", { [] { auto b = mk (Shape::lowCut, 110, 0, flat, 12); b.place = Place::side; return b; }() } },
             // 1.1
-            { "TLM 102: voz cercana", { cut (80), dyn (190, -4, 1.2f, -6, 20, 220), dyn (6600, -5, 1.4f, -19, 2, 70), air (11000, 1.5f) }, "Voz" },
-            { "TLM 102: voz en acústica pequeña", { cut (90), dyn (190, -4, 1.2f, -6, 20, 220), mk (Shape::bell, 420, -2, 1.2f), dyn (3000, -4, 0.8f, 7, 8, 120, Dyn::spectral), dyn (6600, -5, 1.4f, -19, 2, 70) }, "Voz" },
-            { "SM58: voz pegada al micro", { cut (100), dyn (200, -6, 0.9f, -5, 20, 220), mk (Shape::bell, 3500, 2, 0.8f), dyn (6000, -4, 1.4f, -18, 2, 70), air (9000, 3) }, "Voz" },
-            { "SM57: voz", { cut (95), mk (Shape::bell, 400, -2, 1), dyn (4800, -4, 1.3f, -16, 4, 90), air (9000, 4) }, "Voz" },
+            { "Voz con condensador: cercana", { cut (80), dyn (190, -4, 1.2f, -6, 20, 220), dyn (6600, -5, 1.4f, -19, 2, 70), air (11000, 1.5f) }, "Voz" },
+            { "Voz con condensador: sala pequeña", { cut (90), dyn (190, -4, 1.2f, -6, 20, 220), mk (Shape::bell, 420, -2, 1.2f), dyn (3000, -4, 0.8f, 7, 8, 120, Dyn::spectral), dyn (6600, -5, 1.4f, -19, 2, 70) }, "Voz" },
+            { "Voz con dinámico: pegada al micro", { cut (100), dyn (200, -6, 0.9f, -5, 20, 220), mk (Shape::bell, 3500, 2, 0.8f), dyn (6000, -4, 1.4f, -18, 2, 70), air (9000, 3) }, "Voz" },
+            { "Voz con dinámico: natural", { cut (95), mk (Shape::bell, 400, -2, 1), dyn (4800, -4, 1.3f, -16, 4, 90), air (9000, 4) }, "Voz" },
             { "Voz: hablada", { cut (75), dyn (160, -4, 0.9f, -6, 20, 220), mk (Shape::bell, 350, -1.5f, 1), mk (Shape::bell, 3000, 1.5f, 0.8f), dyn (6800, -5, 1.4f, -18, 2, 60) }, "Voz" },
             { "Voz: íntima, sin graves de más", { cut (70, 12), dyn (180, -5, 0.8f, -5, 25, 260), dyn (3200, -3, 1, -14), dyn (7000, -6, 1.3f, -18, 1, 60), air (12000, 2) }, "Voz" },
             { "Coros: detrás de la principal", { cut (150), mk (Shape::bell, 2500, -2.5f, 0.7f), dyn (7000, -6, 1.2f, -20, 2, 70), air (11000, 1.5f) }, "Voz" },
 
-            { "EM 500 en XY: arpegios", { cut (75, 12), dyn (200, -4, 1.1f, -7, 20, 260), dyn (2800, -3, 0.8f, 13, 10, 150, Dyn::spectral), at (cut (140, 12), Place::side), at (air (7000, 1.5f), Place::side) }, "Guitarra" },
-            { "EM 500 en XY: rasgueo", { cut (95), dyn (210, -5, 1, -6, 15, 180), dyn (3200, -5, 0.8f, 11, 5, 100, Dyn::spectral), at (cut (160, 12), Place::side), at (air (9000, 1), Place::side) }, "Guitarra" },
-            { "EM 500 en XY: acompañar una voz", { cut (110), dyn (220, -5, 0.9f, -7, 20, 220), at (mk (Shape::bell, 2600, -3, 0.6f), Place::mid), at (mk (Shape::highShelf, 5000, 1.5f, flat), Place::side) }, "Guitarra" },
+            { "Guitarra acústica en par XY: arpegios", { cut (75, 12), dyn (200, -4, 1.1f, -7, 20, 260), dyn (2800, -3, 0.8f, 13, 10, 150, Dyn::spectral), at (cut (140, 12), Place::side), at (air (7000, 1.5f), Place::side) }, "Guitarra" },
+            { "Guitarra acústica en par XY: rasgueo", { cut (95), dyn (210, -5, 1, -6, 15, 180), dyn (3200, -5, 0.8f, 11, 5, 100, Dyn::spectral), at (cut (160, 12), Place::side), at (air (9000, 1), Place::side) }, "Guitarra" },
+            { "Guitarra acústica en par XY: acompañar una voz", { cut (110), dyn (220, -5, 0.9f, -7, 20, 220), at (mk (Shape::bell, 2600, -3, 0.6f), Place::mid), at (mk (Shape::highShelf, 5000, 1.5f, flat), Place::side) }, "Guitarra" },
             { "Guitarra acústica: pastilla o línea", { cut (80, 12), mk (Shape::bell, 1600, -3.5f, 0.9f), dyn (2600, -6, 0.7f, 10, 4, 90, Dyn::spectral), air (9000, 1.5f) }, "Guitarra" },
-            { "SM57: guitarra acústica", { cut (85), dyn (200, -4, 1.1f, -7, 20, 220), mk (Shape::bell, 700, -1.5f, 1), air (8000, 3) }, "Guitarra" },
+            { "Guitarra acústica con dinámico", { cut (85), dyn (200, -4, 1.1f, -7, 20, 220), mk (Shape::bell, 700, -1.5f, 1), air (8000, 3) }, "Guitarra" },
             { "Guitarra eléctrica: limpia", { cut (80), dyn (220, -3, 1, -5, 20, 200), dyn (2800, -4, 0.8f, 12, 5, 100, Dyn::spectral), mk (Shape::highShelf, 6000, 1.5f, flat) }, "Guitarra" },
             { "Guitarra eléctrica: distorsión sin aspereza", { cut (85, 24), dyn (130, -5, 0.9f, -8, 10, 140), dyn (3600, -6, 0.6f, 8, 5, 90, Dyn::spectral), mk (Shape::highCut, 9000, 0, flat, 24) }, "Guitarra" },
 
@@ -191,7 +193,7 @@ namespace
             { "Bajo: ruido de dedos y trastes", { mk (Shape::lowCut, 30, 0, flat, 24), dyn (3000, -6, 0.7f, 9, 1, 60, Dyn::spectral), mk (Shape::highShelf, 7000, -3, flat) }, "Bajo" },
 
             { "Bombo: redondo", { mk (Shape::lowCut, 26, 0, flat, 24), mk (Shape::bell, 55, 2, 1), mk (Shape::bell, 280, -4, 0.9f), mk (Shape::highShelf, 5000, -2, flat) }, "Batería" },
-            { "SM57: caja", { cut (110), mk (Shape::bell, 200, 1.5f, 1.2f), body (650, -4, 1, -12), hits (4500, 4, 0.8f, -20) }, "Batería" },
+            { "Caja con dinámico", { cut (110), mk (Shape::bell, 200, 1.5f, 1.2f), body (650, -4, 1, -12), hits (4500, 4, 0.8f, -20) }, "Batería" },
             { "Toms: golpe claro", { cut (60), body (350, -5, 0.9f, -8), hits (3800, 4, 0.8f, -24) }, "Batería" },
             { "Platos: menos filo", { cut (250), dyn (4500, -5, 0.6f, 7, 3, 90, Dyn::spectral), dyn (9000, -3, 0.8f, -4, 3, 100) }, "Batería" },
             { "Batería completa: pegada", { mk (Shape::bell, 70, 1.5f, 0.9f), body (350, -3, 0.8f, -12), hits (4000, 2.5f, 0.7f, -20), mk (Shape::highShelf, 10000, 1, flat) }, "Batería" },
@@ -215,18 +217,21 @@ namespace
         return p;
     }
 }
-int MatizProcessor::getNumPrograms() { return (int) presets().size(); }
-const juce::String MatizProcessor::getProgramName (int i) { return juce::isPositiveAndBelow (i, getNumPrograms()) ? u (presets()[(size_t) i].name) : juce::String(); }
+// Detrás de los de arriba van los de tipo de micrófono (shared/MicTypes.h), que también se añaden siempre al final.
+static const mics::MicType* micPreset (int i) { const int k = i - (int) presets().size(); return juce::isPositiveAndBelow (k, (int) mics::all().size()) ? &mics::all()[(size_t) k] : nullptr; }
+int MatizProcessor::getNumPrograms() { return (int) (presets().size() + mics::all().size()); }
+juce::String MatizProcessor::getProgramTip (int i) const { const auto* m = micPreset (i); return m != nullptr ? tr (m->tip) : juce::String(); }
+const juce::String MatizProcessor::getProgramName (int i) { if (const auto* m = micPreset (i)) return tr (m->type) + juce::String::fromUTF8 (" · ") + tr (m->pattern); return juce::isPositiveAndBelow (i, (int) presets().size()) ? tr (presets()[(size_t) i].name) : juce::String(); }
 juce::String MatizProcessor::getProgramGroup (int i) const
 {
     static const char* first[] = { "", "Voz", "Voz", "Voz", "Voz", "Voz", "Voz", "Guitarra", "Guitarra", "Bajo", "Batería", "Batería", "Grupos y mezcla", "Grupos y mezcla" };
-    if (! juce::isPositiveAndBelow (i, (int) presets().size())) return {}; const auto* g = presets()[(size_t) i].group; return u (g != nullptr ? g : first[i]);
+    if (micPreset (i) != nullptr) return tr ("Micrófonos"); if (i <= 0 || i >= (int) presets().size()) return {}; const auto* g = presets()[(size_t) i].group; return tr (g != nullptr ? g : first[i]);
 }
 void MatizProcessor::setCurrentProgram (int i)
 {
     if (! juce::isPositiveAndBelow (i, getNumPrograms())) return;
     currentProgram = i; clearBands();
-    const auto& p = presets()[(size_t) i]; for (size_t b = 0; b < p.bands.size(); ++b) writeBand ((int) b, p.bands[b]);
+    const auto* m = micPreset (i); const auto& bands = m != nullptr ? m->bands : presets()[(size_t) i].bands; for (size_t b = 0; b < bands.size(); ++b) writeBand ((int) b, bands[b]);
     ++presetVersion;
 }
 
@@ -258,11 +263,11 @@ void MatizProcessor::writeBand (int b, const Band& x)
 
 int MatizProcessor::addBand (const Band& x)
 {
-    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f && getBand (b, fGain) == 0 && getBand (b, fRange) == 0) { writeBand (b, x); return b; }
-    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f) { writeBand (b, x); return b; } // una apagada
+    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f && getBand (b, fGain) == 0 && getBand (b, fRange) == 0) { adapted.reset ((size_t) b); writeBand (b, x); return b; }
+    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f) { adapted.reset ((size_t) b); writeBand (b, x); return b; } // una apagada
     return -1;
 }
-void MatizProcessor::clearBands() { const Band none; for (int b = 0; b < kBands; ++b) writeBand (b, none); }
+void MatizProcessor::clearBands() { adapted.reset(); const Band none; for (int b = 0; b < kBands; ++b) writeBand (b, none); }
 
 juce::String MatizProcessor::bandsToText (const juce::Array<int>& list) const
 {
@@ -307,16 +312,12 @@ void MatizProcessor::remember()
 }
 void MatizProcessor::undo() { remember(); if (canUndo()) { applySnapshot (history[(size_t) --historyPos]); edited = false; } }
 void MatizProcessor::redo() { remember(); if (canRedo()) { applySnapshot (history[(size_t) ++historyPos]); edited = false; } }
-void MatizProcessor::switchSlot() { auto now = snapshot(); applySnapshot (otherSlot); otherSlot = std::move (now); slot = 1 - slot; }
+void MatizProcessor::switchSlot() { auto now = snapshot(); applySnapshot (otherSlot); otherSlot = std::move (now); std::swap (adapted, otherAdapted); slot = 1 - slot; }
 
 //============================================================================== Presets del usuario
 juce::File MatizProcessor::getUserPresetFolder()
 {
-    auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
-   #if JUCE_MAC
-    base = base.getChildFile ("Application Support");
-   #endif
-    return base.getChildFile ("Matiz").getChildFile ("Presets");
+    return prefs::folder().getChildFile ("Presets");
 }
 juce::Array<juce::File> MatizProcessor::getUserPresets() { auto f = getUserPresetFolder().findChildFiles (juce::File::findFiles, false, "*.xml"); f.sort(); return f; }
 bool MatizProcessor::saveUserPreset (const juce::String& name)
@@ -480,8 +481,16 @@ void MatizProcessor::adapt (bool fromScratch)
 
 int MatizProcessor::applyAdvice (const std::vector<Advice>& list)
 {
-    int made = 0; for (const auto& a : list) if (addBand (a.band) >= 0) ++made;
+    int made = 0; for (const auto& a : list) if (const int b = addBand (a.band); b >= 0) { adapted.set ((size_t) b); ++made; }
     adapter.stop(); return made;
+}
+bool MatizProcessor::isAdapted (int b) const { return adapted[(size_t) b] && (getBand (b, fOn) > 0.5f || getBand (b, fGain) != 0 || getBand (b, fRange) != 0); }
+bool MatizProcessor::canResetAdvice() const { for (int b = 0; b < kBands; ++b) if (isAdapted (b)) return true; return false; }
+int MatizProcessor::resetAdvice()
+{
+    // La marca se queda: si se deshace el Restablecer, las bandas vuelven y se pueden quitar otra vez.
+    int gone = 0; for (int b = 0; b < kBands; ++b) if (isAdapted (b)) { writeBand (b, Band()); ++gone; }
+    return gone;
 }
 
 int MatizProcessor::fitThresholds()
@@ -501,7 +510,7 @@ void MatizProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     if (auto xml = state.copyState().createXml())
     {
-        xml->setAttribute ("slot", slot); xml->setAttribute ("viewW", viewW); xml->setAttribute ("viewH", viewH); xml->setAttribute ("unmaskDone", unmaskDone);
+        xml->setAttribute ("slot", slot); xml->setAttribute ("viewW", viewW); xml->setAttribute ("viewH", viewH); xml->setAttribute ("viewSet", viewSet); xml->setAttribute ("kind", unmasker.own != nullptr ? unmasker.own->code : ""); xml->setAttribute ("star", unmasker.star != nullptr ? unmasker.star->code : ""); xml->setAttribute ("adapted", juce::String (adapted.to_string())); xml->setAttribute ("otherAdapted", juce::String (otherAdapted.to_string())); xml->setAttribute ("unmaskDone", unmaskDone);
         auto* o = xml->createNewChildElement ("OtroAB"); for (size_t i = 0; i < soundParams.size(); ++i) o->setAttribute (soundParams[i]->paramID, (double) otherSlot[i]);
         auto* v = xml->createNewChildElement ("Vista"); viewOptions.copyToXmlAttributes (*v);
         copyXmlToBinary (*xml, dest);
@@ -511,10 +520,12 @@ void MatizProcessor::getStateInformation (juce::MemoryBlock& dest)
 void MatizProcessor::setStateInformation (const void* data, int size)
 {
     auto xml = getXmlFromBinary (data, size); if (xml == nullptr || ! xml->hasTagName (state.state.getType())) return;
-    slot = juce::jlimit (0, 1, xml->getIntAttribute ("slot")); viewW = xml->getIntAttribute ("viewW"); viewH = xml->getIntAttribute ("viewH"); unmaskDone = xml->getBoolAttribute ("unmaskDone");
+    slot = juce::jlimit (0, 1, xml->getIntAttribute ("slot")); viewW = xml->getIntAttribute ("viewW"); viewH = xml->getIntAttribute ("viewH"); viewSet = xml->getBoolAttribute ("viewSet", viewW > 0 && viewW != 1240);  // hasta la 1.1, 1240 era el tamaño de fábrica: esos proyectos se abren con el nuevo
+    const auto bits = [&] (const char* k) { const auto s = xml->getStringAttribute (k); return s.length() == kBands && s.containsOnly ("01") ? std::bitset<kBands> (s.toStdString()) : std::bitset<kBands>(); }; adapted = bits ("adapted"); setKind (false, findInstrument (xml->getStringAttribute ("kind").toRawUTF8())); setKind (true, findInstrument (xml->getStringAttribute ("star").toRawUTF8())); otherAdapted = bits ("otherAdapted");
+    unmaskDone = xml->getBoolAttribute ("unmaskDone");
     if (auto* o = xml->getChildByName ("OtroAB")) { for (size_t i = 0; i < soundParams.size(); ++i) otherSlot[i] = (float) o->getDoubleAttribute (soundParams[i]->paramID, otherSlot[i]); xml->removeChildElement (o, true); }
     if (auto* v = xml->getChildByName ("Vista")) { viewOptions.setFromXmlAttributes (*v); xml->removeChildElement (v, true); }
-    for (auto* a : { "slot", "viewW", "viewH", "unmaskDone" }) xml->removeAttribute (a);
+    for (auto* a : { "slot", "viewW", "viewH", "viewSet", "kind", "star", "adapted", "otherAdapted", "unmaskDone" }) xml->removeAttribute (a);
     state.replaceState (juce::ValueTree::fromXml (*xml));
     updateLatency(); history = { snapshot() }; historyPos = 0; edited = false;
 }

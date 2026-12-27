@@ -3,6 +3,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "dsp/Adapt.h"
+#include "shared/Lang.h"
+#include <bitset>
 
 inline juce::String u (const char* t) { return juce::String (juce::CharPointer_UTF8 (t)); }
 
@@ -70,7 +72,7 @@ public:
 
     int  getSlot() const noexcept { return slot; }
     void switchSlot();
-    void copyToOtherSlot() { otherSlot = snapshot(); }
+    void copyToOtherSlot() { otherSlot = snapshot(); otherAdapted = adapted; }
     void undo(); void redo();
     bool canUndo() const noexcept { return historyPos > 0; }
     bool canRedo() const noexcept { return historyPos + 1 < (int) history.size(); }
@@ -97,10 +99,12 @@ public:
     int  applyProposals (const std::vector<matiz::Proposal>&);
     // Adaptar: EQ propuesta para lo que suena en esta pista
     matiz::Adapter adapter;
+    void setKind (bool star, const matiz::Instrument* k) { if (star) unmasker.star = k; else unmasker.own = adapter.kind = k; } // qué suena en esta pista y en la que debe destacar
     void adapt (bool fromScratch);
     int  applyAdvice (const std::vector<matiz::Advice>&);
+    bool canResetAdvice() const; int resetAdvice(); // Restablecer: quita solo lo que puso Adaptar y no toca las demás bandas
     int  fitThresholds(); // lleva los umbrales relativos a esta pista; cuántos, o -1 si aún no ha oído bastante
-    juce::String getProgramGroup (int) const;
+    juce::String getProgramGroup (int) const; juce::String getProgramTip (int) const;
     bool sidechainOn() const noexcept { return scBus.load(); }
     Spectrum input, post, side; bool frozen = false; float speed = 0.5f;
     enum class Reference { sidechain, file, track };
@@ -114,7 +118,7 @@ public:
     juce::String displayName() const;
     struct Watcher { virtual ~Watcher() = default; virtual void processorGoing (MatizProcessor*) = 0; };
     static juce::ListenerList<Watcher>& watchers();
-    int viewW = 0, viewH = 0; juce::NamedValueSet viewOptions; // se guardan con el proyecto
+    int viewW = 0, viewH = 0; bool viewSet = false; juce::NamedValueSet viewOptions; // se guardan con el proyecto
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -136,6 +140,7 @@ private:
     std::atomic<bool> prepared { false }, scBus { false };
     std::atomic<int> livePhase { 0 }, liveRes { 1 };
     int currentProgram = 0, slot = 0, number = 0;
+    bool isAdapted (int) const; std::bitset<matiz::kBands> adapted, otherAdapted; // qué bandas puso Adaptar, en este juego y en el otro
     Snapshot otherSlot; std::vector<Snapshot> history; int historyPos = -1;
     std::atomic<int> gestures { 0 }; std::atomic<bool> edited { false };
     std::atomic<int> presetVersion { 0 };

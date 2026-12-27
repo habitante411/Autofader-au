@@ -1,5 +1,6 @@
 #pragma once
 #include "Engine.h"
+#include "Instruments.h"
 
 // Ayudas que proponen bandas: ajustar una curva (dibujar, igualar a una referencia)
 // y encontrar qué tapa a la pista que llega por la cadena lateral.
@@ -150,6 +151,7 @@ public:
     double progress() const noexcept { return std::min (1.0, (double) mine.size() / needed()); }
     std::vector<Proposal> proposals;
     float intensity = 1; // 0.5 suave ... 1.5 fuerte
+    const Instrument* own = nullptr; const Instrument* star = nullptr; // qué es esta pista y qué es la que debe destacar, si se sabe
 
     void analyse()
     {
@@ -169,7 +171,7 @@ public:
                     const float prom = std::clamp ((V[(size_t) k] + tilt (k) - top + 20) / 8, 0.0f, 1.0f);
                     const float d = std::clamp (E[(size_t) k] + 4 - V[(size_t) k], 0.0f, 15.0f) * (prom > 0 ? 1.0f : 0.0f);
                     if (out) (*out)[(size_t) f][(size_t) k] = d;
-                    if (sc) (*sc)[(size_t) k] += d * prom * importance (k) / n;
+                    if (sc) (*sc)[(size_t) k] += d * prom * weight (k) / n;
                     if (prom > 0.3f) { seen[(size_t) k] += 1; if (E[(size_t) k] - 2 > V[(size_t) k]) hits[(size_t) k] += 1; }
                 }
             }
@@ -190,7 +192,7 @@ public:
             const double width = std::max (0.5, (hi - lo + 1) / 5.0);
             Proposal p; p.freq = (float) std::exp2 (cf / cw); p.q = (float) std::clamp (1 / (std::exp2 (width / 2) - std::exp2 (-width / 2)), 0.7, 3.0);
             // En los graves se cede menos: ahí está el cuerpo de esta pista.
-            p.range = (float) -std::max (1.5, std::min (0.55 * (dn > 0 ? d / dn : 0) + 1, 6.0) * intensity * std::min (1.0, importance (mid) + 0.1));
+            p.range = (float) -std::max (1.5, std::min (0.55 * (dn > 0 ? d / dn : 0) + 1, 6.0) * intensity * std::min (1.15, weight (mid) + 0.1));
             // Umbral: por debajo del nivel normal de la otra pista en esa zona, para que ceda cuando suena y suelte cuando calla.
             std::vector<double> lev; for (const auto& V : other) lev.push_back (detector (V, p.freq, p.q));
             std::sort (lev.begin(), lev.end()); p.threshold = (float) std::clamp (lev[(size_t) (lev.size() * 0.35)] - 3, -78.0, 0.0);
@@ -217,6 +219,13 @@ private:
     int needed() const noexcept { return (int) (6 * sr / hop); } // 6 s con las dos sonando
     static float tilt (int b) noexcept { return (float) (3 * std::log2 (std::max (1.0, bandHz (b) / 400))); }
     static double importance (int b) noexcept { const double f = bandHz (b); return f < 120 ? 0.6 : f < 400 ? 0.75 : f < 1000 ? 0.9 : f < 6000 ? 1.0 : 0.6; }
+    // Sabiendo qué es cada una: se cede de lleno donde se entiende la que destaca, y poco en el cuerpo de la que cede.
+    double weight (int b) const noexcept
+    {
+        const double f = bandHz (b), w = importance (b);
+        if (star != nullptr && star->clear.has (f)) return std::max (0.95, w * 1.1);
+        return w * (own != nullptr && own->body.has (f) ? 0.6 : 1.0) * (star != nullptr ? 0.8 : 1.0);
+    }
 
     static Bandwise spread (const Bandwise& g) noexcept
     {

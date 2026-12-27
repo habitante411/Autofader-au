@@ -1,5 +1,6 @@
 #pragma once
 #include "PluginProcessor.h"
+#include "shared/WindowSize.h"
 
 namespace ui
 {
@@ -131,17 +132,17 @@ public:
     ~MatizView() override;
     void paint (juce::Graphics&) override; void resized() override; void tick();
     bool keyPressed (const juce::KeyPress&) override;
-    ui::Graph graph; MatizProcessor& p;
+    ui::Graph graph; MatizProcessor& p; void message (const juce::String&);
 
 private:
-    void refreshPanel(); void rebuildPresets(); void presetChosen (int); void askPresetName(); void viewMenu(); void matchMenu(); void trackMenu(); void message (const juce::String&);
+    void refreshPanel(); void rebuildPresets(); void presetChosen (int); void askPresetName(); void viewMenu(); void sizeMenu(); void kindMenu (juce::TextButton&, bool star); void nameKinds(); void langMenu(); juce::Component* menuParent(); void matchMenu(); void trackMenu();
     void forOthers (const std::function<void (int)>&);
     void layoutUnmask(); juce::String unmaskText() const; juce::String adaptText() const;
     void openCard (bool open, bool adapt); bool cardReady() const; int cardCount() const; matiz::Band cardBand (int) const;
 
     MatizEditor& editor;
-    juce::ComboBox presets; juce::TextButton undo, redo, ab, copyAb, tracks, bypass, sketchB, matchB, holeB, adaptB, viewB, autoB, invertB, on, remove, zone, delta, measureB, relative, below, ext, freeB, applyB, laterB, closeB;
-    ui::Segmented phase, resolution, character, place, mode, react, intensity, target;
+    juce::ComboBox presets; juce::TextButton undo, redo, ab, copyAb, tracks, bypass, sketchB, matchB, holeB, adaptB, resetB, viewB, sizeB, langB, autoB, invertB, on, remove, zone, delta, measureB, relative, below, ext, freeB, applyB, laterB, ownB, starB, closeB;
+    ui::Segmented phase, resolution, character, place, mode, react, intensity;
     ui::Knob freq, gain, q, slope, range, attack, release, density, scLow, scHigh, drive, scale, output, balance;
     ui::ShapePicker shape; ui::ThresholdMeter meter;
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
@@ -164,11 +165,13 @@ public:
     void resized() override;
     void show (MatizProcessor*); // diferido: se puede llamar desde la propia vista
     void showNow (MatizProcessor*);
+    void setPercent (int); int percent() const { return juce::roundToInt (100.0 * getWidth() / W); }
     void refresh() { timerCallback(); } // un paso de animación (también lo usan las pruebas)
     MatizProcessor& own; std::unique_ptr<MatizView> view;
     static constexpr int W = 1240, H = 780;
 private:
-    void timerCallback() override { if (view != nullptr) view->tick(); }
+    void timerCallback() override;
+    int shownLang = lang::current(), openedW = 0; bool ready = false;
     void processorGoing (MatizProcessor*) override;
     ui::LookAndFeel lnf; juce::TooltipWindow tips { this, 600 };
 };
