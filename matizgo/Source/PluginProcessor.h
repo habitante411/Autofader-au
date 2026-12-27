@@ -16,6 +16,7 @@ inline double pointHz (double i) { return 20 * std::pow (1000.0, i / (kPoints - 
 inline juce::String micCode (const mics::MicType& m) { return juce::String (juce::CharPointer_UTF8 (m.type)) + "|" + juce::String (juce::CharPointer_UTF8 (m.pattern)); }
 inline const mics::MicType* findMic (const juce::String& code) { for (const auto& m : mics::all()) if (code == micCode (m)) return &m; return nullptr; }
 juce::String micName (const mics::MicType&); // en el idioma elegido
+juce::String micNote (const mics::MicType&); // cómo se comporta de cerca, según su patrón; vacío si no hay nada útil que decir
 
 class Processor : public juce::AudioProcessor, private juce::Timer
 {

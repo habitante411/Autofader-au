@@ -164,15 +164,19 @@ void ZoneControl::Key::paintButton (juce::Graphics& g, bool over, bool)
 }
 
 //============================================================================== Explicación
-void Card::set (int i, const Story& s, const juce::String& t)
+void Card::set (int i, const Story& s, const juce::String& t, const juce::String& m)
 {
-    if (i == problem && t == idle && s.badge == story.badge && s.measured == story.measured && s.action == story.action && s.cause == story.cause && s.tip == story.tip) return;
-    problem = i; story = s; idle = t; setTitle (i < 0 ? t : problemName (i)); setDescription (s.measured + " " + s.cause + " " + s.action + " " + s.tip); repaint();
+    if (i == problem && t == idle && m == micText && s.badge == story.badge && s.measured == story.measured && s.action == story.action && s.cause == story.cause && s.tip == story.tip) return;
+    problem = i; story = s; idle = t; micText = m; setTitle (i < 0 ? t : problemName (i)); setDescription (s.measured + " " + s.cause + " " + s.action + " " + s.tip); repaint();
 }
 void Card::paint (juce::Graphics& g)
 {
     const auto b = getLocalBounds().toFloat().reduced ((float) margin); drawPanel (g, b);
-    if (problem < 0) { const auto f = font (16, Weight::semi); g.setColour (ink); g.setFont (f); g.drawFittedText (idle, b.reduced (24, 10).toNearestInt(), juce::Justification::centred, 2, 0.85f); return; }
+    if (problem < 0)
+    {
+        const auto r = b.reduced (40, 20); const float a = heightOf (idle, 16, r.getWidth(), Weight::semi), c = micText.isEmpty() ? 0 : heightOf (micText, 13.5f, r.getWidth()) + 14, y = r.getCentreY() - (a + c) * 0.5f;
+        drawBlock (g, { r.getX(), y, r.getWidth(), a + 1 }, idle, 16, ink, Weight::semi, juce::Justification::centredTop); if (c > 0) drawBlock (g, { r.getX(), y + a + 14, r.getWidth(), c }, micText, 13.5f, label, Weight::medium, juce::Justification::centredTop); return;
+    }
     const auto col = colourOf (problem), words = hue (centres[problem], 0.42f); auto r = b.reduced (22, 13); r.removeFromLeft (142); // el mando va a la izquierda
     g.setColour (juce::Colour (0x16ffffff)); g.fillRect (r.getX() - 4, b.getY() + 20, 1.0f, b.getHeight() - 40); r.removeFromLeft (16);
     auto head = r.removeFromTop (32); g.setColour (col); g.fillEllipse (juce::Rectangle<float> (13, 13).withCentre ({ head.getX() + 7, head.getCentreY() })); head.removeFromLeft (24);
@@ -217,7 +221,7 @@ Content::Content (Processor& proc) : p (proc), source ({ tr ("Voz"), tr ("Instru
     graph.onPick = [this] (int k) { select (k); };
     preset.chevron = mic.chevron = true; preset.fill = pillStrong; preset.text = juce::Colours::white; preset.onClick = [this] { showPresets(); }; mic.onClick = [this] { showMics(); }; language.onClick = [this] { showLanguages(); }; size.onClick = [this] { showSizes(); };
     previous.onClick = [this] { choosePreset (juce::jmax (0, p.getCurrentProgram() - 1)); }; next.onClick = [this] { choosePreset (juce::jmin (p.getNumPrograms() - 1, p.getCurrentProgram() + 1)); };
-    const auto name = [] (juce::Button& b, const juce::String& t) { b.setTooltip (t); b.setTitle (t); }; name (previous, tr ("Preset anterior")); name (next, tr ("Preset siguiente")); name (language, tr ("Idioma")); name (size, tr ("Tamaño de la ventana")); name (power, tr ("Enciende o apaga Matiz Go"));
+    const auto name = [] (juce::Button& b, const juce::String& t) { b.setTooltip (t); b.setTitle (t); }; name (previous, tr ("Preset anterior")); name (next, tr ("Preset siguiente")); name (language, tr ("Idioma")); name (size, tr ("Tamaño de la ventana")); name (mic, tr ("Adapta los consejos a tu micro. No cambia el sonido.")); name (power, tr ("Enciende o apaga Matiz Go"));
     power.onClick = [this] { p.setParam ("bypass", p.getState().getRawParameterValue ("bypass")->load() > 0.5f ? 0.0f : 1.0f); refresh(); };
     source.onPick = [this] (int i) { p.setSource (i == 0); if (i == 1 && selected >= 0 && ! shownFor (selected, false)) selected = -1; resized(); refresh(); };
     findOut.onClick = [this] { selected = -1; p.findOut(); refresh(); };
@@ -267,7 +271,7 @@ void Content::refresh()
     }
     if (selected >= 0) remove.setEnabled (p.getAmount (selected) > 0);
     const bool omni = m != nullptr && juce::String (m->pattern).startsWith ("omni");
-    card.set (selected, selected < 0 ? Story() : explain ((Problem) selected, p.getFix (selected), p.getAmount (selected), p.isPending (selected) && p.getAmount (selected) > 0, v, omni), p.isSearching() ? tr ("Dale al play para que la oiga") : p.foundNothing() ? tr ("No encuentro ningún problema claro. Si algo te molesta, tócalo tú.") : tr ("Toca lo que notes y te explico qué pasa y cómo lo arreglo."));
+    card.set (selected, selected < 0 ? Story() : explain ((Problem) selected, p.getFix (selected), p.getAmount (selected), p.isPending (selected) && p.getAmount (selected) > 0, v, omni), p.isSearching() ? tr ("Dale al play para que la oiga") : p.foundNothing() ? tr ("No encuentro ningún problema claro. Si algo te molesta, tócalo tú.") : tr ("Toca lo que notes y te explico qué pasa y cómo lo arreglo."), m == nullptr ? juce::String() : micName (*m) + ". " + (micNote (*m) + " " + tr ("Adapta los consejos a tu micro. No cambia el sonido.")).trim());
     for (auto& z : strip) z->update(); const bool partial = p.partial(); if (hearAll.isVisible() != partial) { hearAll.setVisible (partial); drawn = -1e30; }
     graph.selected = selected;
     // Repinta solo lo que ha cambiado
@@ -317,8 +321,8 @@ void Content::showPresets()
 }
 void Content::showMics()
 {
-    juce::PopupMenu m; m.setLookAndFeel (&look); m.addItem (1, tr ("No sé cuál es"), true, findMic (p.mic) == nullptr); m.addSeparator(); int i = 2; for (const auto& t : mics::all()) m.addItem (i++, micName (t), true, p.mic == micCode (t));
-    m.showMenuAsync (under (mic), [safe = SafePointer<Content> (this)] (int r) { if (safe == nullptr || r <= 0) return; safe->p.mic = r == 1 ? juce::String() : micCode (mics::all()[(size_t) r - 2]); safe->refresh(); });
+    juce::PopupMenu m; m.setLookAndFeel (&look); m.addSectionHeader (tr ("Adapta los consejos a tu micro. No cambia el sonido.")); m.addItem (1, tr ("No sé cuál es"), true, findMic (p.mic) == nullptr); m.addSeparator(); int i = 2; for (const auto& t : mics::all()) m.addItem (i++, micName (t), true, p.mic == micCode (t));
+    m.showMenuAsync (under (mic), [safe = SafePointer<Content> (this)] (int r) { if (safe == nullptr || r <= 0) return; safe->p.mic = r == 1 ? juce::String() : micCode (mics::all()[(size_t) r - 2]); safe->select (-1); }); // y enseña lo que dice de ese micro
 }
 void Content::showLanguages()
 {

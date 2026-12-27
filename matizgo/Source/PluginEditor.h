@@ -67,9 +67,9 @@ public:
     Card() { setInterceptsMouseClicks (false, false); setBufferedToImage (true); }
     static constexpr int margin = 20; // sitio para la sombra
     void paint (juce::Graphics&) override;
-    void set (int problem, const Story&, const juce::String& idleText);
+    void set (int problem, const Story&, const juce::String& idleText, const juce::String& micText);
 private:
-    int problem = -1; Story story; juce::String idle;
+    int problem = -1; Story story; juce::String idle, micText;
 };
 
 class Backdrop : public juce::Component // lo que no se mueve: fondo, logotipo, paneles y franja de zonas

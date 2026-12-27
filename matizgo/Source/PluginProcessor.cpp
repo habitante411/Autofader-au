@@ -6,6 +6,17 @@ namespace go
 {
 juce::String micName (const mics::MicType& m) { return tr (m.type) + juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 ")) + tr (m.pattern); }
 
+juce::String micNote (const mics::MicType& m)
+{
+    const juce::String pattern (juce::CharPointer_UTF8 (m.pattern));
+    if (pattern.startsWith ("omni")) return tr ("No engorda los graves al acercarse, y recoge más la sala.");
+    if (pattern == "figura de 8") return tr ("Es el que más engorda los graves de cerca. Recoge por delante y por detrás.");
+    if (pattern == "supercardioide" || pattern == "hipercardioide") return tr ("De cerca sube mucho los graves. Rechaza más por los lados, pero recoge algo por detrás.");
+    if (pattern == "subcardioide") return tr ("Engorda poco los graves de cerca y suena parecido por los lados.");
+    if (pattern == "cardioide") return tr ("De cerca engorda los graves: si suena pesada, sepárate un poco.");
+    return {};
+}
+
 //============================================================================== Presets de fábrica
 namespace
 {
