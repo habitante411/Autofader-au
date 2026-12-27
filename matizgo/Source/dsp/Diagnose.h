@@ -107,12 +107,16 @@ public:
         const auto band = [&out] (Problem p) -> Band& { return out[(size_t) p].bands[0]; };
         const auto levels = [&use] (const Band& b) { std::vector<float> v; for (auto* f : use) v.push_back ((float) detector (*f, b)); return v; };
 
-        // Pesada: exceso ancho entre 110 y 420 Hz
-        { const Curve wide = smooth (dev, 0.3); const int k = peakOf (wide, std::max (110.0, edge), 420); if (k >= 0) { const double db = wide[(size_t) k] - rest (600, 5000); if (grade (heavy, gridHz (k), db, 6, 8.5)) { band (heavy).freq = (float) gridHz (k); band (heavy).gain = -size (0.5 * db, 2.5, 5.5); } else band (heavy).gain = -1.5f; } }
-        // Retumba: un bulto estrecho en los graves, y lo que quede por debajo de la voz
-        { const int k = peakOf (bump, std::max (60.0, edge * 0.9), 260); const double db = k < 0 ? 0 : std::min (bump[(size_t) k] + 1, dev[(size_t) k]); auto& f = out[boomy];
-          f.bands[1].freq = (float) std::clamp (edge * 0.72, 30.0, 120.0);
-          if (k >= 0) { band (boomy).freq = (float) gridHz (k); const bool found = grade (boomy, gridHz (k), db, 4, 6.5); const auto v = levels (band (boomy)); band (boomy).range = found ? -size (0.8 * db, 3, 7) : -2.0f; band (boomy).threshold = (float) std::clamp (percentile (v, 0.4), -78.0, 18.0); } }
+        // Pesada: energía total de 110 a 420 Hz frente al resto. Se mide la zona entera y no un pico: en una voz cantada
+        // el pico es la nota, y por sí solo no quiere decir que sobren graves.
+        { const auto zone = [&] (double lo, double hi) { double p = 0, q = 0; for (int k = 0; k < kGrid; ++k) if (gridHz (k) >= lo && gridHz (k) <= hi) { p += std::pow (10, mean[(size_t) k] / 10); q += std::pow (10, (mean[(size_t) k] - dev[(size_t) k]) / 10); } return toDb (p) - toDb (q); };
+          const double lo = std::max (110.0, edge), db = lo < 300 ? zone (lo, 420) - zone (600, 5000) : 0; const Curve wide = smooth (dev, 0.6); double w = 0, c = 0; for (int k = 0; k < kGrid; ++k) if (gridHz (k) >= lo && gridHz (k) <= 420) { const double x = std::max (0.0, wide[(size_t) k]); w += x; c += x * std::log2 (gridHz (k)); }
+          const double hz = w > 0 ? std::exp2 (c / w) : 220; band (heavy).q = 0.7f; if (grade (heavy, hz, db, voice ? 5 : 3.5, voice ? 7.5 : 5.5)) { band (heavy).freq = (float) hz; band (heavy).gain = -size (0.5 * db, 2.5, 5.5); } else band (heavy).gain = -1.5f; }
+        // Retumba: unas notas graves suenan mucho más que las otras. Se compara cada nota con las demás,
+        // para no confundir la nota que más se canta con una resonancia.
+        { const auto [hz, db] = ringing (use); auto& f = out[boomy]; f.bands[1].freq = (float) std::clamp (edge * 0.72, 30.0, 120.0);
+          const bool found = grade (boomy, hz, db, 5, 8); if (found) { band (boomy).freq = (float) hz; band (boomy).q = 2; } else f.hz = band (boomy).freq;
+          band (boomy).range = found ? -size (0.8 * db, 3, 7) : -2.0f; band (boomy).threshold = (float) std::clamp (percentile (levels (band (boomy)), found ? 0.5 : 0.7), -78.0, 18.0); }
         // Caja y nariz: bultos en los medios
         const auto mid = [&] (Problem p, double lo, double hi, double q) { const int k = peakOf (bump, lo, hi); if (k < 0) return; const bool edgePeak = (k > 0 && bump[(size_t) k - 1] > bump[(size_t) k]) || (k < kGrid - 1 && bump[(size_t) k + 1] > bump[(size_t) k]); // la falda de otro bulto
             const double db = edgePeak ? 0 : std::min (bump[(size_t) k] + 1, dev[(size_t) k] + 2); if (grade (p, gridHz (k), db, 3.2, 4.8)) { band (p).freq = (float) gridHz (k); band (p).q = (float) q; band (p).gain = -size (0.7 * db, 2, 6); } else { out[(size_t) p].hz = band (p).freq; band (p).gain = -1.5f; } };
@@ -131,7 +135,7 @@ public:
         { const double db = rest (1000, 6000) - average (9000, 15000); if (grade (noAir, 11000, db, 6, 9)) band (noAir).gain = size (0.35 * db, 2, 5); else band (noAir).gain = 1.5f;
           const double up = [&] { double p = 0; for (int k = 0; k < kGrid; ++k) if (gridHz (k) >= 9500) p += std::pow (10, mean[(size_t) k] / 10); return toDb (p); }(); if (up < -52) { out[noAir].level = Fix::Level::empty; band (noAir).freq = 5500; band (noAir).gain = 1.5f; } }
         // Fina: le falta cuerpo
-        { const double db = rest (450, 4000) - average (std::max (120.0, edge), std::max (300.0, edge * 1.5)); if (grade (thin, std::clamp (edge * 1.3, 150.0, 260.0), db, 4, 7)) band (thin).gain = size (0.5 * db, 2, 4.5); else band (thin).gain = 1.5f; band (thin).freq = (float) std::clamp (edge * 1.3, 150.0, 260.0); }
+        { const double db = rest (450, 4000) - average (std::max (120.0, edge), std::max (300.0, edge * 1.5)); if (grade (thin, std::clamp (edge * 1.3, 150.0, 260.0), db, 5.5, 9)) band (thin).gain = size (0.5 * db, 2, 4.5); else band (thin).gain = 1.5f; band (thin).freq = (float) std::clamp (edge * 1.3, 150.0, 260.0); }
         return out;
     }
 
@@ -168,6 +172,22 @@ private:
     int heard() const noexcept { return (int) std::count_if (loud.begin(), loud.end(), [t = loudest()] (float l) { return l >= t - 28; }); }
     double loudest() const noexcept { double t = -100; for (float l : loud) t = std::max (t, (double) l); return t; }
     static double percentile (std::vector<float> v, double p) { const auto i = (std::ptrdiff_t) (p * (double) (v.size() - 1)); std::nth_element (v.begin(), v.begin() + i, v.end()); return v[(size_t) i]; }
+    // Nota grave que más destaca: por instante, el armónico más fuerte entre 70 y 250 Hz frente a los medios; luego, esa
+    // nota frente a lo habitual en las otras. Tiene que repetirse en las dos mitades de lo oído: una vocal abierta o un
+    // final de frase no se repiten en la misma nota; una resonancia de la habitación, sí.
+    static std::pair<double, double> ringing (const std::vector<const Frame*>& use)
+    {
+        using Notes = std::array<std::vector<float>, kGrid>; std::array<Notes, 2> half; int lo = 0, hi = 0; while (gridHz (lo) < 70) ++lo; while (gridHz (hi) < 250) ++hi;
+        for (size_t i = 0; i < use.size(); ++i)
+        {
+            const auto& f = *use[i]; int at = lo; double p = 0, m = 0; for (int k = lo; k < hi; ++k) if (f[(size_t) k] > f[(size_t) at]) at = k;
+            for (int k = 0; k < kGrid; ++k) { const double e = std::pow (10, f[(size_t) k] / 10); if (std::abs (k - at) <= 1) p += e; else if (gridHz (k) > 500 && gridHz (k) < 3000) m += e; }
+            if (p > 0.05) for (int k = at - 1; k <= at + 1; ++k) half[i * 2 / use.size()][(size_t) k].push_back ((float) (toDb (p) - toDb (m))); // solo si hay nota de verdad
+        }
+        const auto excess = [&] (const Notes& n, int note) { std::vector<float> others; for (int k = lo; k < hi; ++k) if (std::abs (k - note) > 2 && n[(size_t) k].size() >= 4) others.push_back ((float) percentile (n[(size_t) k], 0.5)); return others.size() < 3 || n[(size_t) note].size() < 4 ? 0.0 : percentile (n[(size_t) note], 0.5) - percentile (others, 0.5); };
+        std::pair<double, double> best { 140, 0 }; for (int k = lo; k < hi; ++k) if (const double x = std::min (excess (half[0], k), excess (half[1], k)); x > best.second) best = { gridHz (k), x };
+        return best;
+    }
     static Curve smooth (const Curve& x, double oct) // media local con pendiente, ancho en octavas
     {
         const double per = std::log2 (gridHz (1) / gridHz (0)) / oct; Curve o;

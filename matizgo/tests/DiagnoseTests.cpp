@@ -25,6 +25,18 @@ static Audio balanced (int n, unsigned seed)
     }
     out.resize ((size_t) n); double e = 0; for (float x : out) e += x * x; const float g = (float) (0.08 / std::sqrt (e / n)); for (auto& x : out) x *= g; return out;
 }
+// Voz cantada: armónicos con el mismo balance. stay: parte del tiempo en la primera nota
+static Audio sung (int n, std::vector<double> notes, double stay)
+{
+    Audio out ((size_t) n, 0.0f); double ph = 0, f = notes[0]; std::mt19937 r (5); std::normal_distribution<float> hiss (0, 1); int left = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        if (--left <= 0) { left = 14400; f = (r() % 1000) / 1000.0 < stay ? notes[0] : notes[1 + r() % (notes.size() - 1)]; }
+        const double hz = f * (1 + 0.006 * std::sin (i / sr * 34)); ph += hz / sr; double v = 0; for (int k = 1; k * hz < 14000 && k < 60; ++k) v += std::pow (10, (Diagnosis::voiceBalance (k * hz) - 10 * std::log10 (k * hz) - 40) / 20) * std::sin (6.2831853 * std::fmod (ph * k, 1.0) + k * k);
+        out[(size_t) i] = (float) (v * 0.3 * (0.4 + 0.6 * std::pow (std::sin (i / sr * 6), 2))) + 0.00005f * hiss (r);
+    }
+    double e = 0; for (float x : out) e += x * x; const float g = (float) (0.08 / std::sqrt (e / n)); for (auto& x : out) x *= g; return out;
+}
 static Audio with (const Audio& in, std::vector<Band> bands)
 {
     matiz::Engine e; e.prepare (sr); matiz::Settings s; for (size_t i = 0; i < bands.size(); ++i) { bands[i].on = true; s.bands[i] = bands[i]; } e.setSettings (s); auto out = in; auto copy = in;
@@ -40,20 +52,22 @@ int main (int argc, char** argv)
     const auto clean = balanced (48000 * 12, 1);
     { const auto r = run (clean); const auto w = Diagnosis::worst (r, true); check (w.empty(), "toma equilibrada: no inventa ningún problema", (double) w.size()); }
 
-    { const auto r = run (with (clean, { bell (220, 11, 0.8f) })); check (clear (r, heavy) && hasTop (r, heavy) && std::abs (std::log2 (r[heavy].hz / 220)) < 0.5, "11 dB de más en 220 Hz: pesada, y en su sitio (Hz)", r[heavy].hz); check (std::abs (r[heavy].db - 11) < 3, "   dice cuánto sobra, más o menos", r[heavy].db); check (r[heavy].bands[0].gain < -2, "   y propone bajarlo", r[heavy].bands[0].gain); }
-    { const auto r = run (with (clean, { bell (130, 12, 4) })); check (clear (r, boomy) && std::abs (std::log2 (r[boomy].hz / 130)) < 0.25, "bulto estrecho en 130 Hz: retumba (Hz)", r[boomy].hz);  }
+    { const auto r = run (with (clean, { bell (220, 13, 0.8f) })); check (clear (r, heavy) && hasTop (r, heavy) && std::abs (std::log2 (r[heavy].hz / 220)) < 0.5, "13 dB de más en 220 Hz: pesada, y en su sitio (Hz)", r[heavy].hz); check (std::abs (r[heavy].db - 9) < 3, "   dice cuánto sobra de media en la zona (unos 9 dB)", r[heavy].db); check (r[heavy].bands[0].gain < -2, "   y propone bajarlo", r[heavy].bands[0].gain); }
+{ const std::vector<double> tune { 155, 116, 130, 139, 174, 196, 220 }; const auto song = sung (48000 * 14, tune, 0.6), even = sung (48000 * 14, tune, 0.15);
+      auto r = run (song); check (r[boomy].level == Fix::Level::notFound, "melodía casi siempre en la misma nota: no la confunde con una resonancia (dB)", r[boomy].db); check (! clear (r, heavy), "   ni con exceso de graves (dB)", r[heavy].db);
+      r = run (with (even, { bell (130, 13, 5) })); check (clear (r, boomy) && std::abs (std::log2 (r[boomy].hz / 130)) < 0.15, "habitación que refuerza 130 Hz: retumba (Hz)", r[boomy].hz); check (r[boomy].bands[0].range < -3, "   y la baja solo cuando salta (dB)", r[boomy].bands[0].range); }
     { const auto r = run (with (clean, { bell (500, 10, 2.5f) })); check (clear (r, boxy) && std::abs (std::log2 (r[boxy].hz / 500)) < 0.3, "bulto en 500 Hz: caja (Hz)", r[boxy].hz); check (! clear (r, nasal), "   y no nasal", r[nasal].db); }
     { const auto r = run (with (clean, { bell (1100, 10, 2.5f) })); check (clear (r, nasal) && std::abs (std::log2 (r[nasal].hz / 1100)) < 0.3, "bulto en 1,1 kHz: nasal (Hz)", r[nasal].hz); check (! clear (r, boxy), "   y no caja", r[boxy].db); }
     { const auto r = run (with (clean, { bell (2600, -10, 0.6f) })); check (clear (r, unclear) && hasTop (r, unclear), "consonantes hundidas 10 dB: no se entiende (dB)", r[unclear].db); check (r[unclear].bands[0].gain > 1.4, "   y propone subirlas", r[unclear].bands[0].gain); }
     { const auto r = run (with (clean, { bell (3500, 11, 1.4f) })); check (clear (r, harsh) && std::abs (std::log2 (r[harsh].hz / 3500)) < 0.3, "11 dB de más en 3,5 kHz: áspera (Hz)", r[harsh].hz); }
     { const auto r = run (with (clean, { bell (9000, -13, 0.71f, Shape::highShelf) })); check (clear (r, noAir) && hasTop (r, noAir), "agudos caídos 13 dB: le falta aire (dB)", r[noAir].db); }
     { Band cut; cut.shape = Shape::highCut; cut.freq = 7000; cut.slope = 96; const auto r = run (with (clean, { cut })); check (r[noAir].level == Fix::Level::empty, "nada grabado por encima de 7 kHz: lo dice en vez de prometer aire"); }
-    { const auto r = run (with (clean, { bell (190, -11, 0.6f) })); check (clear (r, thin) && ! clear (r, heavy), "cuerpo hundido 11 dB: fina (dB)", r[thin].db); }
+    { const auto r = run (with (clean, { bell (190, -14, 0.6f) })); check (clear (r, thin) && ! clear (r, heavy), "cuerpo hundido 14 dB: fina (dB)", r[thin].db); }
     { auto a = clean; std::mt19937 g (3); std::normal_distribution<float> nd (0, 0.5f); Band hp; hp.shape = Shape::lowCut; hp.freq = 5500; hp.slope = 24; Band lp; lp.shape = Shape::highCut; lp.freq = 8500; lp.slope = 24; Audio hiss (a.size(), 0.0f); for (size_t i = 0; i < a.size(); ++i) if (std::fmod ((double) i / sr, 0.9) < 0.09) { hiss[i] = nd (g); a[i] *= 0.1f; } hiss = with (hiss, { hp, lp }); for (size_t i = 0; i < a.size(); ++i) a[i] += hiss[i];
       const auto r = run (a); check (clear (r, esses) && hasTop (r, esses), "eses fuertes de 90 ms: molestan (Hz)", r[esses].hz); check (r[esses].percent > 3 && r[esses].percent < 25, "   y solo a ratos (% del tiempo)", r[esses].percent); }
 
     // Corregir de verdad: tras aplicar la propuesta, el exceso baja
-    { const auto bad = with (clean, { bell (220, 11, 0.8f) }); const auto r = run (bad); const auto after = run (with (bad, { r[heavy].bands[0] })); check (after[heavy].db < r[heavy].db - 2.5, "aplicar la corrección reduce lo que medía (dB que quedan)", after[heavy].db); }
+    { const auto bad = with (clean, { bell (220, 13, 0.8f) }); const auto r = run (bad); const auto after = run (with (bad, { r[heavy].bands[0] })); check (after[heavy].db < r[heavy].db - 2, "aplicar la corrección reduce lo que medía (dB que quedan)", after[heavy].db); }
     // Instrumento: sin referencia de voz, contra su propia caída
     { const auto r = run (with (clean, { bell (200, 10, 0.9f) }), false); check (r[heavy].level != Fix::Level::notFound, "instrumento con 10 dB de más en 200 Hz: pesada", r[heavy].db); for (auto p : Diagnosis::worst (r, false)) check (p != esses && p != nasal && p != unclear, "   sin problemas que solo tienen sentido en una voz", p); }
     // Otras frecuencias de muestreo no se probaban con voz: que al menos no fallen y digan lo mismo

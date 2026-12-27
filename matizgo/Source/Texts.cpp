@@ -41,6 +41,7 @@ Story explain (Problem p, const Fix& f, float amount, bool pending, bool voice, 
                : f.level == L::empty ? tr ("Por encima de 9 kHz casi no hay sonido grabado, así que no hay aire que levantar. Subo un poco más abajo, pero no esperes milagros.")
                : ! found ? tr ("Aquí no mido nada raro: está dentro de lo normal. He puesto un ajuste muy suave por si te gusta. Si no notas mejora, apágalo.")
                : tr (measured[p], number (f.db, f.db < 10 ? 1 : 0), hertz (f.hz), juce::String (juce::jmax (1, juce::roundToInt (f.percent))));
+    if (found && ! pending && voice && (p == heavy || p == unclear || p == harsh || p == noAir || p == thin)) s.measured << " " << tr ("Comparado con una voz hablada media.");
     // Sin haber medido el problema no se explica una causa que no consta
     if (found || f.level == L::empty)
     {
