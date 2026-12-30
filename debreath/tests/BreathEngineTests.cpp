@@ -4,6 +4,7 @@
 #include "TestSignals.h"
 
 #include <cstdio>
+#include <random>
 #include <string>
 
 static int failures = 0;
@@ -212,6 +213,59 @@ static void testDeEsser (double fs)
     check (maxErr < 1e-6, "Respiraciones y Eses apagados: salida idéntica");
 }
 
+static void testTk (double fs)
+{
+    std::printf ("\n== T, K, CH a %.0f Hz ==\n", fs);
+    // vocal 0,6 s, oclusión 60 ms, golpe de ruido agudo 15 ms, vocal 0,5 s (x3)
+    std::vector<float> in;
+    std::mt19937 rng (7);
+    std::normal_distribution<float> gauss (0.0f, 1.0f);
+    testsig::OnePole hp; hp.setLowpass (2500, fs);
+    std::vector<testsig::Segment> bursts, vowels;
+    double ph = 0.0;
+    auto vowel = [&] (double dur)
+    {
+        const double t0 = (double) in.size() / fs;
+        for (size_t i = 0; i < (size_t) (dur * fs); ++i)
+        {
+            ph += 2.0 * 3.14159265358979 * 220.0 / fs;
+            float v = 0.0f;
+            for (int k = 1; k <= 12; ++k) v += (float) std::sin (ph * k) / (float) k;
+            in.push_back (0.12f * v);
+        }
+        vowels.push_back ({ t0, t0 + dur });
+    };
+    for (int r = 0; r < 3; ++r)
+    {
+        vowel (0.6);
+        for (size_t i = 0; i < (size_t) (0.06 * fs); ++i) in.push_back (0.0005f * gauss (rng));
+        const double t0 = (double) in.size() / fs;
+        for (size_t i = 0; i < (size_t) (0.015 * fs); ++i) in.push_back (0.25f * hp.hp (gauss (rng)));
+        bursts.push_back ({ t0, t0 + 0.015 });
+    }
+    vowel (0.5);
+
+    debreath::Settings s;
+    s.breathsOn = false;
+    s.tkOn = true;
+    s.tkReductionDb = 6.0f;
+    int latency = 0;
+    const auto out = run (in, fs, s, latency);
+    for (const auto& b : bursts)
+    {
+        const double g = gainDb (in, out, latency, fs, b.start + 0.002, b.end - 0.002);
+        char msg[160];
+        std::snprintf (msg, sizeof msg, "Golpe %.3f s: baja %.1f dB (esperado -6)", b.start, g);
+        check (g < -4.5 && g > -7.0, msg);
+    }
+    double worst = 0.0;
+    for (size_t v = 1; v < vowels.size(); ++v)
+        worst = std::min (worst, gainDb (in, out, latency, fs, vowels[v].start + 0.006, vowels[v].start + 0.036));
+    char msg[160];
+    std::snprintf (msg, sizeof msg, "La vocal que sigue al golpe no se toca (peor %.2f dB)", worst);
+    check (worst > -0.2, msg);
+}
+
 static void testBlockSizeIndependence()
 {
     std::printf ("\n== Independencia del tamaño de bloque ==\n");
@@ -235,6 +289,9 @@ int main()
     testDeEsser (44100.0);
     testDeEsser (48000.0);
     testDeEsser (96000.0);
+    testTk (44100.0);
+    testTk (48000.0);
+    testTk (96000.0);
     testBlockSizeIndependence();
     std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);
     return failures == 0 ? 0 : 1;

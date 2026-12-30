@@ -17,6 +17,9 @@ DeBreathProcessor::DeBreathProcessor()
     essOn       = state.getRawParameterValue (ParamIDs::essOn);
     essReduction = state.getRawParameterValue (ParamIDs::essReduction);
     essSensitivity = state.getRawParameterValue (ParamIDs::essSensitivity);
+    tkOn = state.getRawParameterValue (ParamIDs::tkOn);
+    tkReduction = state.getRawParameterValue (ParamIDs::tkReduction);
+    tkSensitivity = state.getRawParameterValue (ParamIDs::tkSensitivity);
     savedProfile.reserve (8193); // el hilo de audio copia aquí sin reservar memoria
     pendingProfile.reserve (8193);
 }
@@ -24,7 +27,8 @@ DeBreathProcessor::DeBreathProcessor()
 const std::vector<DeBreathPreset>& DeBreathProcessor::presets()
 {
     // nombre, sensibilidad %, reducción dB, suavizado ms, room tone (0 Off, 1 Auto, 2 Aprendido), nivel room tone dB,
-    // [eses activas, reducción de eses dB, sensibilidad de eses %, respiraciones activas]
+    // [eses activas, reducción de eses dB, sensibilidad de eses %, respiraciones activas,
+    //  t/k/ch activas, reducción t/k/ch dB, sensibilidad t/k/ch %]
     // Los presets nuevos van siempre al final (Logic los guarda por número).
     static const std::vector<DeBreathPreset> list {
         { "Natural",                   50.0f,  9.0f, 20.0f, 1,  0.0f },
@@ -38,6 +42,8 @@ const std::vector<DeBreathPreset>& DeBreathProcessor::presets()
         { "Natural + eses",            50.0f,  9.0f, 20.0f, 1,  0.0f, true,  6.0f, 50.0f },
         { "Solo eses",                 50.0f,  9.0f, 20.0f, 1,  0.0f, true,  6.0f, 50.0f, false },
         { "Solo eses fuerte",          50.0f,  9.0f, 20.0f, 1,  0.0f, true, 10.0f, 60.0f, false },
+        { "Natural + eses + t, k, ch", 50.0f,  9.0f, 20.0f, 1,  0.0f, true,  6.0f, 50.0f, true,  true, 4.0f, 50.0f },
+        { "Solo eses + t, k, ch",      50.0f,  9.0f, 20.0f, 1,  0.0f, true,  6.0f, 50.0f, false, true, 4.0f, 50.0f },
     };
     return list;
 }
@@ -62,6 +68,9 @@ void DeBreathProcessor::setCurrentProgram (int index)
     set (ParamIDs::essOn, p.essOn ? 1.0f : 0.0f);
     set (ParamIDs::essReduction, p.essReductionDb);
     set (ParamIDs::essSensitivity, p.essSensitivity);
+    set (ParamIDs::tkOn, p.tkOn ? 1.0f : 0.0f);
+    set (ParamIDs::tkReduction, p.tkReductionDb);
+    set (ParamIDs::tkSensitivity, p.tkSensitivity);
     set (ParamIDs::listen, 0.0f);
 }
 
@@ -99,6 +108,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout DeBreathProcessor::createLay
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::essSensitivity, 2 }, "Sensibilidad eses",
                                                        NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f,
                                                        AudioParameterFloatAttributes().withLabel ("%")));
+    // Añadidos en la 0.6 (versionHint 3).
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::tkOn, 3 }, "T K CH", false));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::tkReduction, 3 }, "Reduccion t k ch",
+                                                       NormalisableRange<float> (0.0f, 12.0f, 0.1f), 4.0f,
+                                                       AudioParameterFloatAttributes().withLabel ("dB")));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::tkSensitivity, 3 }, "Sensibilidad t k ch",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f,
+                                                       AudioParameterFloatAttributes().withLabel ("%")));
     return layout;
 }
 
@@ -121,7 +138,8 @@ void DeBreathProcessor::prepareToPlay (double sampleRate, int)
     learnedNow.store (engine.hasLearnedProfile());
     breathCount.store (0);
     essCount.store (0);
-    wasInBreath = wasInEss = false;
+    tkCount.store (0);
+    wasInBreath = wasInEss = wasInTk = false;
 }
 
 void DeBreathProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -146,6 +164,9 @@ void DeBreathProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     s.essOn         = essOn->load() > 0.5f;
     s.essReductionDb = essReduction->load();
     s.essSensitivity = essSensitivity->load();
+    s.tkOn          = tkOn->load() > 0.5f;
+    s.tkReductionDb = tkReduction->load();
+    s.tkSensitivity = tkSensitivity->load();
     engine.setSettings (s);
 
     // Peticiones de la interfaz y perfil cargado del proyecto.
@@ -180,6 +201,10 @@ void DeBreathProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (inEss && ! wasInEss) essCount.fetch_add (1);
     wasInEss = inEss;
     essReductionNow.store (engine.getEssReductionDb());
+    const bool inTk = engine.getTkMask() > 0.5f;
+    if (inTk && ! wasInTk) tkCount.fetch_add (1);
+    wasInTk = inTk;
+    tkReductionNow.store (engine.getTkReductionDb());
 
     float peakOut = 0.0f;
     for (int ch = 0; ch < getTotalNumOutputChannels(); ++ch)

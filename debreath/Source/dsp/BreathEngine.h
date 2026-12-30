@@ -50,6 +50,9 @@ struct Settings
     bool  essOn = false;         // de-esser: atenuar los agudos de las eses
     float essReductionDb = 6.0f; // 0..12 dB que bajan los agudos de cada "s"
     float essSensitivity = 50.0f;// 0..100 %: cuánto se considera "s"
+    bool  tkOn = false;          // atenuar los golpes de t, k y ch
+    float tkReductionDb = 4.0f;  // 0..12 dB que bajan sus agudos (desde ~1,5 kHz)
+    float tkSensitivity = 50.0f; // 0..100 %
 };
 
 // Un punto de la gráfica de la interfaz: ~10 ms de audio ya alineado con la salida.
@@ -59,6 +62,7 @@ struct DisplayPoint
     float outputPeak = 0.0f; // pico de la salida
     float mask = 0.0f;       // máscara de respiración máxima en el tramo (0..1)
     float essMask = 0.0f;    // máscara de eses máxima en el tramo (0..1)
+    float tkMask = 0.0f;     // máscara de t/k/ch máxima en el tramo (0..1)
 };
 
 struct FrameFeatures
@@ -157,6 +161,34 @@ public:
         hfDelay = std::max (1, delaySamples - firHalf);
         hfRing.assign ((size_t) channels * (size_t) hfDelay, 0.0f);
         sibRing.assign (ringSize, 0.0f);
+
+        // T, K, CH: paso alto de fase lineal más bajo (~1,5 kHz) y detector rápido
+        // propio (envolventes de ~2 ms evaluadas cada milisegundo).
+        tkLen = 2 * (int) std::round (0.0025 * fs) + 1;
+        tkHalf = tkLen / 2;
+        tkFir.assign ((size_t) tkLen, 0.0f);
+        {
+            const double fc = 1500.0 / fs;
+            double sum = 0.0;
+            for (int i = 0; i < tkLen; ++i)
+            {
+                const double t = i - tkHalf;
+                const double sinc = t == 0.0 ? 2.0 * fc : std::sin (2.0 * pi * fc * t) / (pi * t);
+                const double w = 0.42 - 0.5 * std::cos (2.0 * pi * i / (tkLen - 1)) + 0.08 * std::cos (4.0 * pi * i / (tkLen - 1));
+                tkFir[(size_t) i] = (float) (sinc * w);
+                sum += sinc * w;
+            }
+            for (auto& c : tkFir) c = (float) (-c / sum);
+            tkFir[(size_t) tkHalf] += 1.0f;
+        }
+        tkHist.assign ((size_t) channels * (size_t) tkLen * 2, 0.0f);
+        tkDelay = std::max (1, delaySamples - tkHalf);
+        tkRing.assign ((size_t) channels * (size_t) tkDelay, 0.0f);
+        msSamples = std::max (1, (int) std::round (fs * 0.001));
+        tkMarks.assign (tkMarkSize, 0);
+        tkEnvCoef = (float) std::exp (-1.0 / (0.002 * fs));
+        setBiquad (detHp, 1500.0, true);
+        setBiquad (detLp, 1200.0, false);
         minEssHops = (int) std::ceil (0.040 * fs / hop);
 
         analysisRing.assign ((size_t) frameSize, 0.0f);
@@ -193,6 +225,7 @@ public:
         std::fill (firHist.begin(), firHist.end(), 0.0f);
         std::fill (hfRing.begin(), hfRing.end(), 0.0f);
         std::fill (sibRing.begin(), sibRing.end(), 0.0f);
+        resetTk();
         firPos = 0; hfPos = 0; essMask = 0.0f; essSmooth = 0.0f; essCacheHop = -1; essCacheDone = -1; sibRunHops = 0;
         breathEnable = settings.breathsOn ? 1.0f : 0.0f; essEnable = settings.essOn ? 1.0f : 0.0f;
         std::fill (breathRing.begin(), breathRing.end(), (unsigned char) 0);
@@ -284,6 +317,10 @@ public:
         const float essCoef = (float) std::exp (-1.0 / (0.0015 * fs)); // 1,5 ms
         // Los botones Respiraciones / Eses entran y salen en 20 ms (sin clics).
         const float enStep = (float) (1.0 / (0.020 * fs));
+        const bool tk = settings.tkOn;
+        const float tkDb = std::clamp (settings.tkReductionDb, 0.0f, 24.0f);
+        if (tk && ! tkWasOn) { std::fill (tkHist.begin(), tkHist.end(), 0.0f); std::fill (tkRing.begin(), tkRing.end(), 0.0f); }
+        tkWasOn = tk;
 
         for (int n = 0; n < numSamples; ++n)
         {
@@ -294,6 +331,7 @@ public:
             mono /= (float) std::max (1, nch);
 
             analysisRing[(size_t) analysisPos] = mono;
+            detectTk (mono);
             analysisPos = (analysisPos + 1) % frameSize;
             ++samplesSeen;
 
@@ -313,7 +351,11 @@ public:
             breathEnable = breaths ? std::min (1.0f, breathEnable + enStep) : std::max (0.0f, breathEnable - enStep);
             essEnable = ess ? std::min (1.0f, essEnable + enStep) : std::max (0.0f, essEnable - enStep);
             mask = breathEnable > 0.0f ? maskFor (playIndex, fadeSamples) * breathEnable : (inRegion = false, 0.0f);
-            const float essTarget = essEnable > 0.0f ? essMaskFor (playIndex) * essEnable : 0.0f;
+            tkEnable = tk ? std::min (1.0f, tkEnable + enStep) : std::max (0.0f, tkEnable - enStep);
+            const float essRaw = (essEnable > 0.0f || tkEnable > 0.0f) ? essMaskFor (playIndex) : 0.0f;
+            const float essTarget = essRaw * essEnable;
+            // Una "s" es cosa del botón Eses: el de t/k/ch no la toca.
+            tkMask = tkEnable > 0.0f ? tkMaskFor (playIndex) * tkEnable * (1.0f - essRaw) : 0.0f;
             essSmooth = essTarget + essCoef * (essSmooth - essTarget);
             essMask = essSmooth < 1.0e-4f ? 0.0f : essSmooth;
 
@@ -321,7 +363,11 @@ public:
             const float outGain = listen ? mask
                                          : (mask > 0.0f ? dbToGain (-reductionDb * mask) : 1.0f);
             // De-esser: los agudos de la "s" bajan exactamente essDb (sin compresión).
-            const float hfCut = listen ? 0.0f : (essMask > 0.0f ? 1.0f - dbToGain (-essDb * essMask) : 0.0f);
+            const float essCut = listen ? 0.0f : (essMask > 0.0f ? 1.0f - dbToGain (-essDb * essMask) : 0.0f);
+            const float tkCut = listen ? 0.0f : (tkMask > 0.0f ? 1.0f - dbToGain (-tkDb * tkMask) : 0.0f);
+            // Si coinciden "s" y golpe, los agudos bajan lo mayor de los dos, no la suma.
+            const float hfCut = std::max (0.0f, essCut - tkCut);
+            const bool runTk = tk || tkEnable > 0.0f;
             // Room tone: rellena exactamente la potencia de sala que quita la atenuación,
             // así el fondo no "se cae" durante la respiración.
             const float room = nextRoomSample();
@@ -344,23 +390,40 @@ public:
                     hslot = acc;
                 }
 
+                // Agudos desde ~1,5 kHz para t, k y ch (solo mientras el botón está activo).
+                float tkOut = 0.0f;
+                if (runTk)
+                {
+                    float* hist = &tkHist[(size_t) ch * (size_t) tkLen * 2];
+                    hist[tkPos] = hist[tkPos + tkLen] = data[ch][n];
+                    const float* x = hist + tkPos + 1;
+                    float acc = tkFir[(size_t) tkHalf] * x[tkHalf];
+                    for (int k = 0; k < tkHalf; ++k)
+                        acc += tkFir[(size_t) k] * (x[k] + x[tkLen - 1 - k]);
+                    float& tslot = tkRing[(size_t) (ch * tkDelay + tkRPos)];
+                    tkOut = tslot;
+                    tslot = acc;
+                }
+
                 float& slot = delayRing[(size_t) (ch * stride + delayPos)];
                 const float delayed = slot;
                 slot = data[ch][n];
-                data[ch][n] = listen ? delayed * outGain + hfOut * essMask
-                                     : (delayed - hfOut * hfCut) * outGain + fill;
+                data[ch][n] = listen ? delayed * outGain + hfOut * essMask + tkOut * tkMask
+                                     : (delayed - hfOut * hfCut - tkOut * tkCut) * outGain + fill;
                 inPeak = std::max (inPeak, std::abs (delayed));
                 outPeak = std::max (outPeak, std::abs (data[ch][n]));
             }
             delayPos = (delayPos + 1) % stride;
             firPos = (firPos + 1) % firLen;
             hfPos = (hfPos + 1) % hfDelay;
+            if (runTk) { tkPos = (tkPos + 1) % tkLen; tkRPos = (tkRPos + 1) % tkDelay; }
 
             // 4. Datos para la gráfica (solo lectura del audio, no lo cambia).
             pending.inputPeak = std::max (pending.inputPeak, inPeak);
             pending.outputPeak = std::max (pending.outputPeak, outPeak);
             pending.mask = std::max (pending.mask, mask);
             pending.essMask = std::max (pending.essMask, essMask);
+            pending.tkMask = std::max (pending.tkMask, tkMask);
             if (++pendingCount >= displayStride)
             {
                 auto& slotD = displayRing[displayWrite.load (std::memory_order_relaxed) % displayRingSize];
@@ -368,6 +431,7 @@ public:
                 slotD.outputPeak.store (pending.outputPeak, std::memory_order_relaxed);
                 slotD.mask.store (pending.mask, std::memory_order_relaxed);
                 slotD.essMask.store (pending.essMask, std::memory_order_relaxed);
+                slotD.tkMask.store (pending.tkMask, std::memory_order_relaxed);
                 displayWrite.fetch_add (1, std::memory_order_release);
                 pending = {};
                 pendingCount = 0;
@@ -385,6 +449,11 @@ public:
         return settings.listenBreaths ? 0.0f : std::clamp (settings.reductionDb, 0.0f, 60.0f) * mask;
     }
     float getEssMask() const noexcept { return essMask; }
+    float getTkMask() const noexcept { return tkMask; }
+    float getTkReductionDb() const noexcept
+    {
+        return settings.listenBreaths ? 0.0f : std::clamp (settings.tkReductionDb, 0.0f, 24.0f) * tkMask;
+    }
     float getEssReductionDb() const noexcept
     {
         return settings.listenBreaths ? 0.0f : std::clamp (settings.essReductionDb, 0.0f, 24.0f) * essMask;
@@ -404,7 +473,8 @@ public:
     {
         const auto& d = displayRing[index % displayRingSize];
         return { d.inputPeak.load (std::memory_order_relaxed), d.outputPeak.load (std::memory_order_relaxed),
-                 d.mask.load (std::memory_order_relaxed), d.essMask.load (std::memory_order_relaxed) };
+                 d.mask.load (std::memory_order_relaxed), d.essMask.load (std::memory_order_relaxed),
+                 d.tkMask.load (std::memory_order_relaxed) };
     }
     double getDisplayPointSeconds() const noexcept { return displayStride / fs; }
 
@@ -504,6 +574,84 @@ private:
         const float fr = (float) (t - (double) h);
         const float v = essA + (essB - essA) * fr;
         return 0.5f - 0.5f * std::cos (3.14159265f * std::clamp (v, 0.0f, 1.0f));
+    }
+
+    // --- T, K, CH --------------------------------------------------------------
+    struct Biquad { float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+                    float run (float x) noexcept { const float y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; } };
+    void setBiquad (Biquad& q, double f0, bool highpass) const noexcept
+    {
+        const double w = 2.0 * 3.14159265358979 * f0 / fs, c = std::cos (w), a = std::sin (w) / (2.0 * 0.7071);
+        const double a0 = 1.0 + a;
+        const double b0 = highpass ? (1.0 + c) / 2.0 : (1.0 - c) / 2.0;
+        const double b1 = highpass ? -(1.0 + c) : 1.0 - c;
+        q.b0 = (float) (b0 / a0); q.b1 = (float) (b1 / a0); q.b2 = (float) (b0 / a0);
+        q.a1 = (float) (-2.0 * c / a0); q.a2 = (float) ((1.0 - a) / a0);
+        q.z1 = q.z2 = 0.0f;
+    }
+    void resetTk() noexcept
+    {
+        std::fill (tkHist.begin(), tkHist.end(), 0.0f);
+        std::fill (tkRing.begin(), tkRing.end(), 0.0f);
+        std::fill (tkMarks.begin(), tkMarks.end(), (unsigned char) 0);
+        for (auto& v : hfHistDb) v = -120.0f;
+        tkPos = tkRPos = 0; tkMs = 0; tkMsCount = 0; hfEnv = lfEnv = 0.0f; tkBurst = 0; tkMask = 0.0f;
+        tkEnable = settings.tkOn ? 1.0f : 0.0f; tkWasOn = settings.tkOn;
+        detHp.z1 = detHp.z2 = detLp.z1 = detLp.z2 = 0.0f;
+    }
+
+    // Cada milisegundo: un golpe es una subida brusca de los agudos (>1,5 kHz) tras
+    // un hueco o algo mucho más flojo (la oclusión de la t, k o ch), con los agudos
+    // por encima de los graves y nivel de voz. Dura mientras los agudos dominen
+    // (máx. 150 ms); al llegar la vocal se deja libre su comienzo.
+    void detectTk (float x) noexcept
+    {
+        const float h = detHp.run (x), l = detLp.run (x);
+        hfEnv = h * h + tkEnvCoef * (hfEnv - h * h);
+        lfEnv = l * l + tkEnvCoef * (lfEnv - l * l);
+        if (++tkMsCount < msSamples) return;
+        tkMsCount = 0;
+        const long long ms = tkMs++;
+        const float hDb = 10.0f * std::log10 (hfEnv + 1.0e-14f), lDb = 10.0f * std::log10 (lfEnv + 1.0e-14f);
+        float prevMin = 0.0f;
+        for (int k = 4; k < hfHistSize; ++k) prevMin = std::min (prevMin, hfHistDb[(size_t) ((ms - k) % hfHistSize + hfHistSize) % hfHistSize]);
+        hfHistDb[(size_t) (ms % hfHistSize)] = hDb;
+
+        const float ts = std::clamp (settings.tkSensitivity, 0.0f, 100.0f) / 100.0f;
+        const float riseDb = 18.0f - 12.0f * ts;   // 50 % -> 12 dB de subida
+        const float overLf = 6.0f - 6.0f * ts;     // 50 % -> agudos 3 dB sobre los graves
+        const bool loud = hDb > floorDb + 10.0f && hDb > voiceLevelDb - 45.0f && hDb > -80.0f;
+        bool on = false;
+        if (tkBurst == 0)
+            on = loud && hDb - prevMin >= riseDb && hDb > lDb + overLf;
+        else
+        {
+            on = loud && hDb > lDb - 3.0f && tkBurst < 150 && hDb > tkPeakDb - 24.0f;
+            if (! on && lDb > hDb)
+                for (int k = 1; k <= 3 && k <= tkBurst; ++k) tkMarks[(size_t) ((ms - k) % tkMarkSize)] = 0; // la vocal arranca limpia
+        }
+        if (on) { tkPeakDb = tkBurst == 0 ? hDb : std::max (tkPeakDb, hDb); ++tkBurst; }
+        else tkBurst = 0;
+        tkMarks[(size_t) (ms % tkMarkSize)] = on ? 1 : 0;
+    }
+    // Entra 3 ms antes del golpe (hay lookahead) y sale en 4 ms, con curva de coseno.
+    float tkMaskFor (long long index) const noexcept
+    {
+        if (index < 0) return 0.0f;
+        const double p = (double) index / msSamples;
+        const long long c = (long long) std::floor (p);
+        float best = 0.0f;
+        for (long long k = c - 4; k <= c + 3; ++k)
+        {
+            if (k < 0 || k >= tkMs || tkMs - k >= tkMarkSize - 1 || tkMarks[(size_t) (k % tkMarkSize)] == 0) continue;
+            double v;
+            if (p < (double) k) v = 1.0 - ((double) k - p) / 3.0;              // antes del golpe
+            else if (p < (double) k + 1.0) v = 1.0;                            // dentro
+            else v = 1.0 - (p - ((double) k + 1.0)) / 4.0;                     // después
+            best = std::max (best, (float) v);
+        }
+        best = std::clamp (best, 0.0f, 1.0f);
+        return best > 0.0f ? 0.5f - 0.5f * std::cos (3.14159265f * best) : 0.0f;
     }
 
     void setBreath (long long h, bool on) noexcept
@@ -908,6 +1056,16 @@ private:
     long long essCacheHop = -1, essCacheDone = -1;
     int sibRunHops = 0, minEssHops = 8;
     float breathEnable = 1.0f, essEnable = 0.0f;
+    // T, K, CH
+    std::vector<float> tkFir, tkHist, tkRing;
+    int tkLen = 241, tkHalf = 120, tkPos = 0, tkDelay = 1, tkRPos = 0, msSamples = 48, tkMsCount = 0, tkBurst = 0;
+    static constexpr int tkMarkSize = 1024, hfHistSize = 32;
+    std::vector<unsigned char> tkMarks;
+    float hfHistDb[hfHistSize] {};
+    long long tkMs = 0;
+    float hfEnv = 0.0f, lfEnv = 0.0f, tkEnvCoef = 0.9f, tkPeakDb = -120.0f, tkMask = 0.0f, tkEnable = 0.0f;
+    bool tkWasOn = false;
+    Biquad detHp, detLp;
     std::vector<std::complex<float>> spectrum;
     std::vector<unsigned char> breathRing, voicedRing, softRing;
     std::vector<float> levelRing;
@@ -953,7 +1111,7 @@ private:
     float mask = 0.0f;
     FrameFeatures last;
 
-    struct AtomicPoint { std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f }, mask { 0.0f }, essMask { 0.0f }; };
+    struct AtomicPoint { std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f }, mask { 0.0f }, essMask { 0.0f }, tkMask { 0.0f }; };
     AtomicPoint displayRing[displayRingSize];
     std::atomic<unsigned> displayWrite { 0 };
     DisplayPoint pending;

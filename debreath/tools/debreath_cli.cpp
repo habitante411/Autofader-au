@@ -102,6 +102,8 @@ int main (int argc, char** argv)
         else if (a == "--ess" && i + 1 < argc) { s.essOn = true; s.essReductionDb = std::stof (argv[++i]); }
         else if (a == "--esssens" && i + 1 < argc) s.essSensitivity = std::stof (argv[++i]);
         else if (a == "--nobreath") s.breathsOn = false;
+        else if (a == "--tk" && i + 1 < argc) { s.tkOn = true; s.tkReductionDb = std::stof (argv[++i]); }
+        else if (a == "--tksens" && i + 1 < argc) s.tkSensitivity = std::stof (argv[++i]);
         else if (a == "--log" && i + 1 < argc) logPath = argv[++i];
         else if (a == "--features" && i + 1 < argc) featPath = argv[++i];
     }

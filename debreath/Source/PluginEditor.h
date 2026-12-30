@@ -27,6 +27,7 @@ namespace colours
     const juce::Colour teal     { 0xff4fc3b5 };
     const juce::Colour grey     { 0xff7b8391 };
     const juce::Colour ess      { 0xffc58cff }; // eses (lila)
+    const juce::Colour tk       { 0xff6fa8ff }; // t, k, ch (azul claro)
 }
 
 class LookAndFeel : public juce::LookAndFeel_V4
@@ -124,11 +125,14 @@ private:
     dbui::KnobCard roomTone    { "ROOM TONE", "Nivel del relleno de sala", dbui::colours::teal };
     dbui::KnobCard essSensitivity { "SENSIBILIDAD", juce::CharPointer_UTF8 ("Qué cuenta como «s»"), dbui::colours::ess };
     dbui::KnobCard essReduction   { juce::CharPointer_UTF8 ("REDUCCIÓN"), juce::CharPointer_UTF8 ("Cuánto bajan los agudos"), dbui::colours::ess };
-    std::unique_ptr<SliderAttachment> sensitivityAtt, reductionAtt, fadeAtt, roomLevelAtt, essSensAtt, essRedAtt;
+    dbui::KnobCard tkSensitivity  { "SENSIBILIDAD", juce::CharPointer_UTF8 ("Qué cuenta como golpe"), dbui::colours::tk };
+    dbui::KnobCard tkReduction    { juce::CharPointer_UTF8 ("REDUCCIÓN"), juce::CharPointer_UTF8 ("Cuánto baja cada golpe"), dbui::colours::tk };
+    std::unique_ptr<SliderAttachment> sensitivityAtt, reductionAtt, fadeAtt, roomLevelAtt, essSensAtt, essRedAtt, tkSensAtt, tkRedAtt;
 
     dbui::GroupToggle breathsToggle { "RESPIRACIONES", juce::CharPointer_UTF8 ("Atenúa cada respiración entera"), dbui::colours::amber };
-    dbui::GroupToggle essToggle { "ESES", juce::CharPointer_UTF8 ("De-esser: baja solo los agudos de la «s»"), dbui::colours::ess };
-    std::unique_ptr<juce::ParameterAttachment> breathsAttachment, essAttachment;
+    dbui::GroupToggle essToggle { "ESES", juce::CharPointer_UTF8 ("Solo sus agudos"), dbui::colours::ess };
+    dbui::GroupToggle tkToggle { juce::CharPointer_UTF8 ("T · K · CH"), juce::CharPointer_UTF8 ("Golpes, desde 1,5 kHz"), dbui::colours::tk };
+    std::unique_ptr<juce::ParameterAttachment> breathsAttachment, essAttachment, tkAttachment;
     void updateGroups();
 
     dbui::Segmented roomMode { { "Off", "Auto", "Aprendido" } };
@@ -141,15 +145,15 @@ private:
 
     // Historia de la gráfica: un punto cada ~10 ms, ventana de ~4 s.
     static constexpr int historySize = 400;
-    std::vector<float> inHistory, maskHistory, essHistory;
+    std::vector<float> inHistory, maskHistory, essHistory, tkHistory;
     int historyPos = 0;
     unsigned readCount = 0;
     bool firstRead = true;
 
-    float shownReductionDb = 0.0f, shownInputDb = -100.0f, shownOutputDb = -100.0f, shownEssDb = 0.0f;
-    int shownCount = 0, shownEssCount = 0;
+    float shownReductionDb = 0.0f, shownInputDb = -100.0f, shownOutputDb = -100.0f, shownEssDb = 0.0f, shownTkDb = 0.0f;
+    int shownCount = 0, shownEssCount = 0, shownTkCount = 0;
 
-    juce::Rectangle<int> headerArea, graphArea, roomRowArea, meterArea, breathGroupArea, essGroupArea;
+    juce::Rectangle<int> headerArea, graphArea, roomRowArea, meterArea, breathGroupArea, essGroupArea, tkGroupArea;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DeBreathEditor)
 };
