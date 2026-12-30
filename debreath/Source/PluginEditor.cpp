@@ -116,6 +116,46 @@ void Segmented::mouseDown (const juce::MouseEvent& e)
 }
 
 //==============================================================================
+GroupToggle::GroupToggle (juce::String t, juce::String h, juce::Colour c)
+    : title (std::move (t)), hint (std::move (h)), colour (c)
+{
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void GroupToggle::paint (juce::Graphics& g)
+{
+    auto b = getLocalBounds().toFloat();
+    // Interruptor a la izquierda, título y explicación a su derecha.
+    auto sw = b.removeFromLeft (40.0f).withSizeKeepingCentre (36.0f, 20.0f);
+    g.setColour (on ? colour : colours::track);
+    g.fillRoundedRectangle (sw, 10.0f);
+    const float d = 14.0f;
+    const float cx = on ? sw.getRight() - 3.0f - d : sw.getX() + 3.0f;
+    g.setColour (on ? colours::bg : colours::muted);
+    g.fillEllipse (cx, sw.getCentreY() - d * 0.5f, d, d);
+
+    b.removeFromLeft (10.0f);
+    g.setColour (on ? colours::text : colours::dim);
+    g.setFont (sans (12.0f, true));
+    const float tw = juce::GlyphArrangement::getStringWidth (juce::Font (sans (12.0f, true)), title);
+    g.drawText (title, b.removeFromLeft (tw + 4.0f), juce::Justification::centredLeft);
+    b.removeFromLeft (10.0f);
+    g.setColour (colours::dim);
+    g.setFont (sans (11.0f));
+    g.drawText (on ? hint : juce::String ("Apagado"), b, juce::Justification::centredLeft);
+
+    g.setColour ((on ? colour : colours::border).withAlpha (on ? 0.6f : 1.0f));
+    g.fillRect (juce::Rectangle<float> (0.0f, (float) getHeight() - 2.0f, (float) getWidth(), 2.0f));
+}
+
+void GroupToggle::mouseDown (const juce::MouseEvent&)
+{
+    on = ! on;
+    repaint();
+    if (onChange) onChange (on);
+}
+
+//==============================================================================
 KnobCard::KnobCard (juce::String n, juce::String h, juce::Colour colour)
     : name (std::move (n)), hint (std::move (h))
 {
@@ -162,7 +202,7 @@ void KnobCard::resized()
 //==============================================================================
 DeBreathEditor::DeBreathEditor (DeBreathProcessor& p)
     : AudioProcessorEditor (&p), processor (p),
-      inHistory ((size_t) historySize, 0.0f), maskHistory ((size_t) historySize, 0.0f)
+      inHistory ((size_t) historySize, 0.0f), maskHistory ((size_t) historySize, 0.0f), essHistory ((size_t) historySize, 0.0f)
 {
     setLookAndFeel (&lnf);
     auto& state = processor.getState();
@@ -190,6 +230,29 @@ DeBreathEditor::DeBreathEditor (DeBreathProcessor& p)
     reductionAtt   = std::make_unique<SliderAttachment> (state, ParamIDs::reduction,   reduction.slider);
     fadeAtt        = std::make_unique<SliderAttachment> (state, ParamIDs::fade,        fade.slider);
     reduction.slider.onValueChange = [this] { reduction.repaint(); repaint (graphArea); };
+
+    // De-esser: baja solo los agudos (por encima de ~4,5 kHz) de cada "s" la cantidad elegida.
+    essSensitivity.format = [] (double v) { return juce::String (juce::roundToInt (v)) + " %"; };
+    essReduction.format   = [] (double v) { return minusDb (v); };
+    essSensAtt = std::make_unique<SliderAttachment> (state, ParamIDs::essSensitivity, essSensitivity.slider);
+    essRedAtt  = std::make_unique<SliderAttachment> (state, ParamIDs::essReduction,   essReduction.slider);
+    essReduction.slider.onValueChange = [this] { essReduction.repaint(); repaint (graphArea); };
+
+    auto bindToggle = [&state] (const char* id, dbui::GroupToggle& t, std::unique_ptr<juce::ParameterAttachment>& att,
+                                std::function<void()> after)
+    {
+        if (auto* param = state.getParameter (id))
+        {
+            att = std::make_unique<juce::ParameterAttachment> (*param, [&t, after] (float v) { t.setOn (v > 0.5f); after(); });
+            auto* a = att.get();
+            t.onChange = [a, after] (bool on) { a->setValueAsCompleteGesture (on ? 1.0f : 0.0f); after(); };
+            att->sendInitialUpdate();
+        }
+    };
+    bindToggle (ParamIDs::breathsOn, breathsToggle, breathsAttachment, [this] { updateGroups(); });
+    bindToggle (ParamIDs::essOn, essToggle, essAttachment, [this] { updateGroups(); });
+    addAndMakeVisible (breathsToggle);
+    addAndMakeVisible (essToggle);
 
     // Room tone: rellena con ruido de la propia sala lo que quita la atenuación,
     // para que el fondo no se caiga durante la respiración.
@@ -235,13 +298,25 @@ DeBreathEditor::DeBreathEditor (DeBreathProcessor& p)
     addAndMakeVisible (presetBox);
     updateRoomStatus();
 
-    for (auto* k : { &sensitivity, &reduction, &fade, &roomTone })
+    for (auto* k : { &sensitivity, &reduction, &fade, &roomTone, &essSensitivity, &essReduction })
         addAndMakeVisible (k);
     addAndMakeVisible (roomMode);
     addAndMakeVisible (learn);
+    updateGroups();
 
-    setSize (960, 600);
+    setSize (1100, 640);
     startTimerHz (20);
+}
+
+void DeBreathEditor::updateGroups()
+{
+    // Un grupo apagado se ve atenuado pero sigue pudiéndose ajustar.
+    const float bA = breathsToggle.isOn() ? 1.0f : 0.4f, eA = essToggle.isOn() ? 1.0f : 0.4f;
+    for (auto* c : std::initializer_list<juce::Component*> { &sensitivity, &reduction, &fade, &roomTone, &roomMode, &learn })
+        c->setAlpha (bA);
+    essSensitivity.setAlpha (eA);
+    essReduction.setAlpha (eA);
+    repaint();
 }
 
 DeBreathEditor::~DeBreathEditor()
@@ -267,6 +342,7 @@ void DeBreathEditor::refresh()
         const auto pt = engine.getDisplayPoint (readCount++);
         inHistory[(size_t) historyPos] = pt.inputPeak;
         maskHistory[(size_t) historyPos] = pt.mask;
+        essHistory[(size_t) historyPos] = pt.essMask;
         historyPos = (historyPos + 1) % historySize;
         changed = true;
     }
@@ -285,8 +361,13 @@ void DeBreathEditor::refresh()
     const float red = processor.getReductionDb();
     const float in = processor.getInputDb(), out = processor.getOutputDb();
     const int count = processor.getBreathCount();
-    if (changed || std::abs (red - shownReductionDb) > 0.01f || count != shownCount)
+    const float essDb = processor.getEssReductionDb();
+    const int essCount = processor.getEssCount();
+    if (changed || std::abs (red - shownReductionDb) > 0.01f || count != shownCount
+        || std::abs (essDb - shownEssDb) > 0.01f || essCount != shownEssCount)
     {
+        shownEssDb = essDb;
+        shownEssCount = essCount;
         shownReductionDb = red;
         shownInputDb = in;
         shownOutputDb = out;
@@ -364,6 +445,7 @@ void DeBreathEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
     using namespace dbui;
     const bool listening = processor.getState().getRawParameterValue (ParamIDs::listen)->load() > 0.5f;
     const float reductionDb = processor.getState().getRawParameterValue (ParamIDs::reduction)->load();
+    const float essRedDb = processor.getState().getRawParameterValue (ParamIDs::essReduction)->load();
 
     g.setColour (colours::well);
     g.fillRoundedRectangle (b, 10.0f);
@@ -443,6 +525,29 @@ void DeBreathEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
     g.setColour (colours::amber.withAlpha (0.9f));
     g.fillPath (breathPath);
 
+    // Eses: el mismo dibujo en lila donde actúa el de-esser.
+    juce::Path essPath;
+    for (int i2 = 0; i2 < historySize;)
+    {
+        if (essHistory[(size_t) ((historyPos + i2) % historySize)] <= 0.05f) { ++i2; continue; }
+        const int start = i2;
+        while (i2 < historySize && essHistory[(size_t) ((historyPos + i2) % historySize)] > 0.05f) ++i2;
+        const int end = i2 - 1;
+        juce::Path seg;
+        for (int k = start; k <= end; ++k)
+        {
+            const float y = midY - halfAt (inHistory[(size_t) ((historyPos + k) % historySize)]);
+            if (k == start) seg.startNewSubPath (xAt (k), y);
+            else seg.lineTo (xAt (k), y);
+        }
+        for (int k = end; k >= start; --k)
+            seg.lineTo (xAt (k), midY + halfAt (inHistory[(size_t) ((historyPos + k) % historySize)]));
+        seg.closeSubPath();
+        essPath.addPath (seg);
+    }
+    g.setColour (colours::ess.withAlpha (0.9f));
+    g.fillPath (essPath);
+
     // Línea de reducción (blanca): 0 dB arriba, 4 px por dB a la altura de la maqueta.
     if (! listening)
     {
@@ -451,7 +556,8 @@ void DeBreathEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
         juce::Path line;
         for (int k = 0; k < historySize; ++k)
         {
-            const float y = zeroY + maskHistory[(size_t) ((historyPos + k) % historySize)] * reductionDb * pxPerDb;
+            const auto idx = (size_t) ((historyPos + k) % historySize);
+            const float y = zeroY + juce::jmax (maskHistory[idx] * reductionDb, essHistory[idx] * essRedDb) * pxPerDb;
             if (k == 0) line.startNewSubPath (xAt (k), y);
             else line.lineTo (xAt (k), y);
         }
@@ -474,7 +580,8 @@ void DeBreathEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
         legend.setX (legend.getX() + 20.0f + w + 16.0f);
     };
     item (colours::voice, 8.0f, "Voz");
-    item (colours::amber, 8.0f, juce::CharPointer_UTF8 ("Respiración detectada"));
+    item (colours::amber, 8.0f, juce::CharPointer_UTF8 ("Respiración"));
+    item (colours::ess, 8.0f, juce::CharPointer_UTF8 ("Ese (solo agudos)"));
     item (colours::text, 3.0f, juce::CharPointer_UTF8 ("Reducción"));
 
     g.setColour (colours::dim);
@@ -488,7 +595,7 @@ void DeBreathEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
         g.setColour (colours::amber);
         g.fillEllipse (r.getX(), r.getCentreY() - 4.0f, 8.0f, 8.0f);
         g.setFont (sans (11.0f, true));
-        g.drawText ("Escuchando solo las respiraciones detectadas", r.withTrimmedLeft (14.0f), juce::Justification::centredLeft);
+        g.drawText ("Escuchando solo lo detectado (respiraciones y agudos de las eses)", r.withTrimmedLeft (14.0f), juce::Justification::centredLeft);
     }
 }
 
@@ -505,7 +612,7 @@ void DeBreathEditor::paintMeter (juce::Graphics& g, juce::Rectangle<float> b)
     g.setFont (sans (11.0f, true));
     g.drawText (juce::CharPointer_UTF8 ("REDUCCIÓN"), area.removeFromTop (16.0f), juce::Justification::centred);
 
-    auto info = area.removeFromBottom (32.0f);
+    auto info = area.removeFromBottom (46.0f);
     auto big = area.removeFromBottom (34.0f);
     area.removeFromTop (12.0f);
     area.removeFromBottom (10.0f);
@@ -534,6 +641,16 @@ void DeBreathEditor::paintMeter (juce::Graphics& g, juce::Rectangle<float> b)
         g.setColour (colours::amber);
         g.fillRoundedRectangle (bar.withHeight (juce::jmax (10.0f, bar.getHeight() * frac)), 5.0f);
     }
+    // Eses: barra lila fina a la izquierda.
+    auto essBar = juce::Rectangle<float> (bar.getX() - 8.0f, area.getY(), 4.0f, area.getHeight());
+    g.setColour (colours::well);
+    g.fillRoundedRectangle (essBar, 2.0f);
+    const float efrac = juce::jlimit (0.0f, 1.0f, shownEssDb / 24.0f);
+    if (efrac > 0.001f)
+    {
+        g.setColour (colours::ess);
+        g.fillRoundedRectangle (essBar.withHeight (juce::jmax (4.0f, essBar.getHeight() * efrac)), 2.0f);
+    }
 
     // Entrada y salida.
     auto levelBar = [&] (float x, float db, juce::Colour c)
@@ -558,6 +675,7 @@ void DeBreathEditor::paintMeter (juce::Graphics& g, juce::Rectangle<float> b)
     g.setColour (colours::dim);
     g.setFont (sans (10.0f));
     g.drawText ("Respiraciones: " + juce::String (shownCount), info.removeFromTop (15.0f), juce::Justification::centred);
+    g.drawText ("Eses: " + juce::String (shownEssCount), info.removeFromTop (15.0f), juce::Justification::centred);
     g.drawText ("Entrada " + (shownInputDb <= -99.0f ? juce::String (juce::CharPointer_UTF8 ("\xe2\x88\x92\xe2\x88\x9e dB")) : minusDb (-shownInputDb)),
                 info, juce::Justification::centred);
 }
@@ -575,19 +693,32 @@ void DeBreathEditor::resized()
     content.removeFromRight (16);
 
     graphArea = content.removeFromTop (250);
-    content.removeFromTop (16);
+    content.removeFromTop (14);
 
     roomRowArea = content.removeFromBottom (36);
-    content.removeFromBottom (16);
+    content.removeFromBottom (14);
 
-    const int gap = 12;
-    const int w = (content.getWidth() - gap * 3) / 4;
+    // Dos grupos: Respiraciones (4 tarjetas) y Eses (2), cada uno con su interruptor encima.
+    const int gap = 12, groupGap = 24;
+    const int w = (content.getWidth() - gap * 4 - groupGap) / 6;
+    auto toggles = content.removeFromTop (30);
+    content.removeFromTop (10);
     auto cards = content;
+    breathGroupArea = cards.removeFromLeft (w * 4 + gap * 3);
+    cards.removeFromLeft (groupGap);
+    essGroupArea = cards;
+    breathsToggle.setBounds (toggles.withX (breathGroupArea.getX()).withWidth (breathGroupArea.getWidth()));
+    essToggle.setBounds (toggles.withX (essGroupArea.getX()).withWidth (essGroupArea.getWidth()));
+    auto bcards = breathGroupArea;
     for (auto* k : { &sensitivity, &reduction, &fade, &roomTone })
     {
-        k->setBounds (cards.removeFromLeft (w));
-        cards.removeFromLeft (gap);
+        k->setBounds (bcards.removeFromLeft (w));
+        bcards.removeFromLeft (gap);
     }
+    auto ecards = essGroupArea;
+    essSensitivity.setBounds (ecards.removeFromLeft (w));
+    ecards.removeFromLeft (gap);
+    essReduction.setBounds (ecards.removeFromLeft (w));
 
     auto row = roomRowArea;
     row.removeFromLeft (96);

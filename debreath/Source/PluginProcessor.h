@@ -12,6 +12,10 @@ namespace ParamIDs
     inline constexpr auto listen      = "listen";
     inline constexpr auto roomMode    = "roomMode";
     inline constexpr auto roomLevel   = "roomLevel";
+    inline constexpr auto breathsOn   = "breathsOn";
+    inline constexpr auto essOn       = "essOn";
+    inline constexpr auto essReduction = "essReduction";
+    inline constexpr auto essSensitivity = "essSensitivity";
 }
 
 // Presets de fábrica (Logic los muestra en su menú de ajustes y la interfaz en el suyo).
@@ -21,6 +25,9 @@ struct DeBreathPreset
     float sensitivity, reductionDb, fadeMs;
     int roomMode;
     float roomLevelDb;
+    bool essOn = false;
+    float essReductionDb = 6.0f, essSensitivity = 50.0f;
+    bool breathsOn = true;
 };
 
 class DeBreathProcessor : public juce::AudioProcessor
@@ -55,6 +62,8 @@ public:
 
     // Lecturas para la interfaz (se escriben desde el hilo de audio).
     float getReductionDb() const noexcept { return reductionDb.load(); }
+    float getEssReductionDb() const noexcept { return essReductionNow.load(); }
+    int getEssCount() const noexcept { return essCount.load(); }
     float getInputDb() const noexcept { return inputDb.load(); }
     float getOutputDb() const noexcept { return outputDb.load(); }
     int getBreathCount() const noexcept { return breathCount.load(); }
@@ -82,6 +91,10 @@ private:
     std::atomic<float>* listen      = nullptr;
     std::atomic<float>* roomMode    = nullptr;
     std::atomic<float>* roomLevel   = nullptr;
+    std::atomic<float>* breathsOn   = nullptr;
+    std::atomic<float>* essOn       = nullptr;
+    std::atomic<float>* essReduction = nullptr;
+    std::atomic<float>* essSensitivity = nullptr;
 
     int currentProgram = 0;
     std::atomic<int> learnRequest { 0 };
@@ -95,8 +108,9 @@ private:
     std::atomic<float> reductionDb { 0.0f };
     std::atomic<float> inputDb { -100.0f };
     std::atomic<float> outputDb { -100.0f };
-    std::atomic<int> breathCount { 0 };
-    bool wasInBreath = false;
+    std::atomic<int> breathCount { 0 }, essCount { 0 };
+    std::atomic<float> essReductionNow { 0.0f };
+    bool wasInBreath = false, wasInEss = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DeBreathProcessor)
 };

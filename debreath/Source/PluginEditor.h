@@ -26,6 +26,7 @@ namespace colours
     const juce::Colour voice    { 0xff3b6f8f };
     const juce::Colour teal     { 0xff4fc3b5 };
     const juce::Colour grey     { 0xff7b8391 };
+    const juce::Colour ess      { 0xffc58cff }; // eses (lila)
 }
 
 class LookAndFeel : public juce::LookAndFeel_V4
@@ -57,6 +58,23 @@ private:
     juce::Rectangle<float> segmentBounds (int i) const;
     juce::StringArray labels;
     int selected = 0;
+};
+
+// Cabecera de grupo con interruptor (Respiraciones / Eses): todo el rótulo es pulsable.
+class GroupToggle : public juce::Component
+{
+public:
+    GroupToggle (juce::String title, juce::String hint, juce::Colour colour);
+    void setOn (bool shouldBeOn) { if (on != shouldBeOn) { on = shouldBeOn; repaint(); } }
+    bool isOn() const noexcept { return on; }
+    std::function<void (bool)> onChange;
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+private:
+    juce::String title, hint;
+    juce::Colour colour;
+    bool on = true;
 };
 
 // Tarjeta con nombre, mando giratorio, valor y descripción.
@@ -97,14 +115,21 @@ private:
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
 
-    dbui::Segmented listenMode { { "Normal", "Solo respiraciones" } };
+    dbui::Segmented listenMode { { "Normal", juce::CharPointer_UTF8 ("Solo lo detectado") } };
     std::unique_ptr<juce::ParameterAttachment> listenAttachment;
 
     dbui::KnobCard sensitivity { "SENSIBILIDAD", juce::CharPointer_UTF8 ("Qué cuenta como respiración"), dbui::colours::amber };
     dbui::KnobCard reduction   { juce::CharPointer_UTF8 ("REDUCCIÓN"), juce::CharPointer_UTF8 ("Cuánto baja cada respiración"), dbui::colours::amber };
     dbui::KnobCard fade        { "SUAVIZADO", "Fundido de entrada y salida", dbui::colours::grey };
     dbui::KnobCard roomTone    { "ROOM TONE", "Nivel del relleno de sala", dbui::colours::teal };
-    std::unique_ptr<SliderAttachment> sensitivityAtt, reductionAtt, fadeAtt, roomLevelAtt;
+    dbui::KnobCard essSensitivity { "SENSIBILIDAD", juce::CharPointer_UTF8 ("Qué cuenta como «s»"), dbui::colours::ess };
+    dbui::KnobCard essReduction   { juce::CharPointer_UTF8 ("REDUCCIÓN"), juce::CharPointer_UTF8 ("Cuánto bajan los agudos"), dbui::colours::ess };
+    std::unique_ptr<SliderAttachment> sensitivityAtt, reductionAtt, fadeAtt, roomLevelAtt, essSensAtt, essRedAtt;
+
+    dbui::GroupToggle breathsToggle { "RESPIRACIONES", juce::CharPointer_UTF8 ("Atenúa cada respiración entera"), dbui::colours::amber };
+    dbui::GroupToggle essToggle { "ESES", juce::CharPointer_UTF8 ("De-esser: baja solo los agudos de la «s»"), dbui::colours::ess };
+    std::unique_ptr<juce::ParameterAttachment> breathsAttachment, essAttachment;
+    void updateGroups();
 
     dbui::Segmented roomMode { { "Off", "Auto", "Aprendido" } };
     std::unique_ptr<juce::ParameterAttachment> roomModeAttachment;
@@ -116,15 +141,15 @@ private:
 
     // Historia de la gráfica: un punto cada ~10 ms, ventana de ~4 s.
     static constexpr int historySize = 400;
-    std::vector<float> inHistory, maskHistory;
+    std::vector<float> inHistory, maskHistory, essHistory;
     int historyPos = 0;
     unsigned readCount = 0;
     bool firstRead = true;
 
-    float shownReductionDb = 0.0f, shownInputDb = -100.0f, shownOutputDb = -100.0f;
-    int shownCount = 0;
+    float shownReductionDb = 0.0f, shownInputDb = -100.0f, shownOutputDb = -100.0f, shownEssDb = 0.0f;
+    int shownCount = 0, shownEssCount = 0;
 
-    juce::Rectangle<int> headerArea, graphArea, roomRowArea, meterArea;
+    juce::Rectangle<int> headerArea, graphArea, roomRowArea, meterArea, breathGroupArea, essGroupArea;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DeBreathEditor)
 };

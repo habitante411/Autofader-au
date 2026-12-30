@@ -13,13 +13,19 @@ DeBreathProcessor::DeBreathProcessor()
     listen      = state.getRawParameterValue (ParamIDs::listen);
     roomMode    = state.getRawParameterValue (ParamIDs::roomMode);
     roomLevel   = state.getRawParameterValue (ParamIDs::roomLevel);
+    breathsOn   = state.getRawParameterValue (ParamIDs::breathsOn);
+    essOn       = state.getRawParameterValue (ParamIDs::essOn);
+    essReduction = state.getRawParameterValue (ParamIDs::essReduction);
+    essSensitivity = state.getRawParameterValue (ParamIDs::essSensitivity);
     savedProfile.reserve (8193); // el hilo de audio copia aquí sin reservar memoria
     pendingProfile.reserve (8193);
 }
 
 const std::vector<DeBreathPreset>& DeBreathProcessor::presets()
 {
-    // nombre, sensibilidad %, reducción dB, suavizado ms, room tone (0 Off, 1 Auto, 2 Aprendido), nivel room tone dB
+    // nombre, sensibilidad %, reducción dB, suavizado ms, room tone (0 Off, 1 Auto, 2 Aprendido), nivel room tone dB,
+    // [eses activas, reducción de eses dB, sensibilidad de eses %, respiraciones activas]
+    // Los presets nuevos van siempre al final (Logic los guarda por número).
     static const std::vector<DeBreathPreset> list {
         { "Natural",                   50.0f,  9.0f, 20.0f, 1,  0.0f },
         { "Suave (apenas se nota)",    45.0f,  6.0f, 30.0f, 1,  0.0f },
@@ -28,6 +34,10 @@ const std::vector<DeBreathPreset>& DeBreathProcessor::presets()
         { "Voz susurrada / con aire",  35.0f,  8.0f, 25.0f, 1, -2.0f },
         { "Locución / podcast",        55.0f, 12.0f, 15.0f, 1,  0.0f },
         { "Directo seco (sin room tone)", 50.0f, 9.0f, 20.0f, 0, 0.0f },
+        { "Natural + eses suaves",     50.0f,  9.0f, 20.0f, 1,  0.0f, true,  4.0f, 50.0f },
+        { "Natural + eses",            50.0f,  9.0f, 20.0f, 1,  0.0f, true,  6.0f, 50.0f },
+        { "Solo eses",                 50.0f,  9.0f, 20.0f, 1,  0.0f, true,  6.0f, 50.0f, false },
+        { "Solo eses fuerte",          50.0f,  9.0f, 20.0f, 1,  0.0f, true, 10.0f, 60.0f, false },
     };
     return list;
 }
@@ -48,6 +58,10 @@ void DeBreathProcessor::setCurrentProgram (int index)
     set (ParamIDs::fade, p.fadeMs);
     set (ParamIDs::roomMode, (float) p.roomMode);
     set (ParamIDs::roomLevel, p.roomLevelDb);
+    set (ParamIDs::breathsOn, p.breathsOn ? 1.0f : 0.0f);
+    set (ParamIDs::essOn, p.essOn ? 1.0f : 0.0f);
+    set (ParamIDs::essReduction, p.essReductionDb);
+    set (ParamIDs::essSensitivity, p.essSensitivity);
     set (ParamIDs::listen, 0.0f);
 }
 
@@ -70,12 +84,21 @@ juce::AudioProcessorValueTreeState::ParameterLayout DeBreathProcessor::createLay
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::fade, 1 }, "Suavizado",
                                                        NormalisableRange<float> (5.0f, 30.0f, 1.0f), 20.0f,
                                                        AudioParameterFloatAttributes().withLabel ("ms")));
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::listen, 1 }, "Solo respiraciones", false));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::listen, 1 }, "Escuchar lo detectado", false));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::roomMode, 1 }, "Room tone",
                                                         StringArray { "Off", "Auto", "Aprendido" }, 1));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::roomLevel, 1 }, "Nivel room tone",
                                                        NormalisableRange<float> (-12.0f, 6.0f, 0.5f), 0.0f,
                                                        AudioParameterFloatAttributes().withLabel ("dB")));
+    // Añadidos en la 0.5 (versionHint 2): por defecto, los proyectos guardados suenan igual.
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::breathsOn, 2 }, "Respiraciones", true));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::essOn, 2 }, "Eses", false));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::essReduction, 2 }, "Reduccion eses",
+                                                       NormalisableRange<float> (0.0f, 12.0f, 0.1f), 6.0f,
+                                                       AudioParameterFloatAttributes().withLabel ("dB")));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::essSensitivity, 2 }, "Sensibilidad eses",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f,
+                                                       AudioParameterFloatAttributes().withLabel ("%")));
     return layout;
 }
 
@@ -97,7 +120,8 @@ void DeBreathProcessor::prepareToPlay (double sampleRate, int)
     }
     learnedNow.store (engine.hasLearnedProfile());
     breathCount.store (0);
-    wasInBreath = false;
+    essCount.store (0);
+    wasInBreath = wasInEss = false;
 }
 
 void DeBreathProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -118,6 +142,10 @@ void DeBreathProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     s.listenBreaths = listen->load() > 0.5f;
     s.roomMode      = juce::jlimit (0, 2, (int) std::lround (roomMode->load()));
     s.roomLevelDb   = roomLevel->load();
+    s.breathsOn     = breathsOn->load() > 0.5f;
+    s.essOn         = essOn->load() > 0.5f;
+    s.essReductionDb = essReduction->load();
+    s.essSensitivity = essSensitivity->load();
     engine.setSettings (s);
 
     // Peticiones de la interfaz y perfil cargado del proyecto.
@@ -148,6 +176,10 @@ void DeBreathProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const bool inBreath = engine.getMask() > 0.5f;
     if (inBreath && ! wasInBreath) breathCount.fetch_add (1);
     wasInBreath = inBreath;
+    const bool inEss = engine.getEssMask() > 0.5f;
+    if (inEss && ! wasInEss) essCount.fetch_add (1);
+    wasInEss = inEss;
+    essReductionNow.store (engine.getEssReductionDb());
 
     float peakOut = 0.0f;
     for (int ch = 0; ch < getTotalNumOutputChannels(); ++ch)

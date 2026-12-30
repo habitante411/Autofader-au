@@ -179,6 +179,39 @@ static void testScene (double fs)
     check (maxErr < 1e-6, "Con reducción 0 dB la salida es idéntica a la entrada retrasada");
 }
 
+static void testDeEsser (double fs)
+{
+    std::printf ("\n== De-esser a %.0f Hz ==\n", fs);
+    const auto sc = testsig::makeScene (fs);
+    debreath::Settings s;
+    s.breathsOn = false;
+    s.essOn = true;
+    s.essReductionDb = 6.0f;
+    int latency = 0;
+    const auto out = run (sc.audio, fs, s, latency);
+    for (const auto& seg : sc.sibilants)
+    {
+        const double g = gainDb (sc.audio, out, latency, fs, seg.start + 0.015, seg.end - 0.015);
+        char msg[160];
+        std::snprintf (msg, sizeof msg, "\"s\" %.2f-%.2f s: sus agudos bajan %.1f dB (esperado -6)", seg.start, seg.end, g);
+        check (g < -5.0 && g > -7.0, msg);
+    }
+    double worst = 0.0;
+    for (const auto& seg : sc.voice)
+        worst = std::min (worst, gainDb (sc.audio, out, latency, fs, seg.start + 0.05, seg.end - 0.05));
+    char msg[160];
+    std::snprintf (msg, sizeof msg, "Las notas no se tocan (peor %.2f dB)", worst);
+    check (worst > -0.1, msg);
+
+    // Con los dos botones apagados la salida es la entrada retrasada.
+    s.essOn = false;
+    const auto off = run (sc.audio, fs, s, latency);
+    double maxErr = 0;
+    for (size_t i = 0; i < sc.audio.size(); ++i)
+        maxErr = std::max (maxErr, (double) std::abs (off[i + (size_t) latency] - sc.audio[i]));
+    check (maxErr < 1e-6, "Respiraciones y Eses apagados: salida idéntica");
+}
+
 static void testBlockSizeIndependence()
 {
     std::printf ("\n== Independencia del tamaño de bloque ==\n");
@@ -199,6 +232,9 @@ int main()
     testScene (44100.0);
     testScene (48000.0);
     testScene (96000.0);
+    testDeEsser (44100.0);
+    testDeEsser (48000.0);
+    testDeEsser (96000.0);
     testBlockSizeIndependence();
     std::printf ("\n%s (%d fallos)\n", failures == 0 ? "TODO OK" : "HAY FALLOS", failures);
     return failures == 0 ? 0 : 1;

@@ -21,8 +21,10 @@ int main (int argc, char** argv)
     DeBreathProcessor proc;
     proc.setPlayConfigDetails (2, 2, fs, block);
     proc.prepareToPlay (fs, block);
-    if (argc > 4)
+    if (argc > 4 && std::atoi (argv[4]) != 0)
         if (auto* p = proc.getState().getParameter (ParamIDs::listen)) p->setValueNotifyingHost (1.0f);
+    if (std::getenv ("DEBREATH_ESS") != nullptr) // captura con el de-esser activo
+        if (auto* p = proc.getState().getParameter (ParamIDs::essOn)) p->setValueNotifyingHost (1.0f);
 
     auto editor = std::unique_ptr<juce::AudioProcessorEditor> (proc.createEditor());
     auto* ed = dynamic_cast<DeBreathEditor*> (editor.get());

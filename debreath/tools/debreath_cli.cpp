@@ -1,7 +1,7 @@
 // Procesa un WAV con el motor, para ajustar el detector con tomas reales sin
 // abrir Logic.
 //
-//   debreath-cli entrada.wav salida.wav [--sens 50] [--red 9] [--fade 20] [--listen] [--room 0|1|2] [--roomdb 0] [--log detecciones.csv] [--features rasgos.csv]
+//   debreath-cli entrada.wav salida.wav [--sens 50] [--red 9] [--fade 20] [--listen] [--room 0|1|2] [--roomdb 0] [--ess 6] [--esssens 50] [--nobreath] [--log detecciones.csv] [--features rasgos.csv]
 //
 // Lee WAV PCM de 16/24/32 bits o float de 32 bits; escribe float de 32 bits.
 // La salida está alineada con la entrada (se descuenta la latencia).
@@ -99,6 +99,9 @@ int main (int argc, char** argv)
         else if (a == "--listen") s.listenBreaths = true;
         else if (a == "--room" && i + 1 < argc) s.roomMode = std::stoi (argv[++i]);
         else if (a == "--roomdb" && i + 1 < argc) s.roomLevelDb = std::stof (argv[++i]);
+        else if (a == "--ess" && i + 1 < argc) { s.essOn = true; s.essReductionDb = std::stof (argv[++i]); }
+        else if (a == "--esssens" && i + 1 < argc) s.essSensitivity = std::stof (argv[++i]);
+        else if (a == "--nobreath") s.breathsOn = false;
         else if (a == "--log" && i + 1 < argc) logPath = argv[++i];
         else if (a == "--features" && i + 1 < argc) featPath = argv[++i];
     }

@@ -46,6 +46,10 @@ struct Settings
     float fadeMs = 20.0f;        // 5..40 ms: duración de los fundidos de entrada y salida
     int   roomMode = 1;          // 0 = sin room tone, 1 = Auto (aprende solo), 2 = perfil aprendido
     float roomLevelDb = 0.0f;    // -12..+6 dB sobre el nivel de la sala
+    bool  breathsOn = true;      // atenuar respiraciones
+    bool  essOn = false;         // de-esser: atenuar los agudos de las eses
+    float essReductionDb = 6.0f; // 0..12 dB que bajan los agudos de cada "s"
+    float essSensitivity = 50.0f;// 0..100 %: cuánto se considera "s"
 };
 
 // Un punto de la gráfica de la interfaz: ~10 ms de audio ya alineado con la salida.
@@ -54,6 +58,7 @@ struct DisplayPoint
     float inputPeak = 0.0f;  // pico de la entrada (retrasada, sin procesar)
     float outputPeak = 0.0f; // pico de la salida
     float mask = 0.0f;       // máscara de respiración máxima en el tramo (0..1)
+    float essMask = 0.0f;    // máscara de eses máxima en el tramo (0..1)
 };
 
 struct FrameFeatures
@@ -128,6 +133,32 @@ public:
         for (int lag = 0; lag < frameSize; ++lag)
             windowAcInv[(size_t) lag] = windowAc[(size_t) lag] > 1.0e-9f ? windowAc[0] / windowAc[(size_t) lag] : 0.0f;
 
+        // De-esser: filtro paso alto de fase lineal (~4,5 kHz, ~2,7 ms) sobre la
+        // entrada. Los agudos van por su propia línea de retardo, más corta en la
+        // mitad del filtro, y salen alineados con la voz: graves + agudos = voz exacta.
+        firLen = 2 * (int) std::round (0.00135 * fs) + 1;
+        firHalf = firLen / 2;
+        fir.assign ((size_t) firLen, 0.0f);
+        {
+            const double fc = std::min (4500.0, 0.4 * fs) / fs;
+            double sum = 0.0;
+            for (int i = 0; i < firLen; ++i)
+            {
+                const double t = i - firHalf;
+                const double sinc = t == 0.0 ? 2.0 * fc : std::sin (2.0 * pi * fc * t) / (pi * t);
+                const double w = 0.42 - 0.5 * std::cos (2.0 * pi * i / (firLen - 1)) + 0.08 * std::cos (4.0 * pi * i / (firLen - 1));
+                fir[(size_t) i] = (float) (sinc * w);
+                sum += sinc * w;
+            }
+            for (auto& c : fir) c = (float) (-c / sum); // paso alto = impulso - paso bajo
+            fir[(size_t) firHalf] += 1.0f;
+        }
+        firHist.assign ((size_t) channels * (size_t) firLen * 2, 0.0f);
+        hfDelay = std::max (1, delaySamples - firHalf);
+        hfRing.assign ((size_t) channels * (size_t) hfDelay, 0.0f);
+        sibRing.assign (ringSize, 0.0f);
+        minEssHops = (int) std::ceil (0.040 * fs / hop);
+
         analysisRing.assign ((size_t) frameSize, 0.0f);
         delayRing.assign ((size_t) channels * (size_t) delaySamples, 0.0f);
         breathRing.assign (ringSize, 0);
@@ -159,6 +190,11 @@ public:
     {
         std::fill (analysisRing.begin(), analysisRing.end(), 0.0f);
         std::fill (delayRing.begin(), delayRing.end(), 0.0f);
+        std::fill (firHist.begin(), firHist.end(), 0.0f);
+        std::fill (hfRing.begin(), hfRing.end(), 0.0f);
+        std::fill (sibRing.begin(), sibRing.end(), 0.0f);
+        firPos = 0; hfPos = 0; essMask = 0.0f; essSmooth = 0.0f; essCacheHop = -1; essCacheDone = -1; sibRunHops = 0;
+        breathEnable = settings.breathsOn ? 1.0f : 0.0f; essEnable = settings.essOn ? 1.0f : 0.0f;
         std::fill (breathRing.begin(), breathRing.end(), (unsigned char) 0);
         std::fill (voicedRing.begin(), voicedRing.end(), (unsigned char) 0);
         std::fill (softRing.begin(), softRing.end(), (unsigned char) 0);
@@ -241,6 +277,13 @@ public:
         const float reductionDb = std::clamp (settings.reductionDb, 0.0f, 60.0f);
         const double fadeSamples = std::max (1.0, std::clamp ((double) settings.fadeMs, 5.0, (double) maxFadeMs) * 0.001 * fs);
         const int stride = delaySamples; // anillo de D muestras = retardo exacto de D
+        const bool breaths = settings.breathsOn;
+        const bool ess = settings.essOn;   // el filtro de agudos corre siempre: al activar no quedan restos viejos
+        const float essDb = std::clamp (settings.essReductionDb, 0.0f, 24.0f);
+        const bool listen = settings.listenBreaths;
+        const float essCoef = (float) std::exp (-1.0 / (0.0015 * fs)); // 1,5 ms
+        // Los botones Respiraciones / Eses entran y salen en 20 ms (sin clics).
+        const float enStep = (float) (1.0 / (0.020 * fs));
 
         for (int n = 0; n < numSamples; ++n)
         {
@@ -265,39 +308,66 @@ public:
                 ++hopsDone;
             }
 
-            // 2. Máscara para la muestra que sale ahora.
-            mask = maskFor (samplesSeen - 1 - delaySamples, fadeSamples);
+            // 2. Máscaras para la muestra que sale ahora.
+            const long long playIndex = samplesSeen - 1 - delaySamples;
+            breathEnable = breaths ? std::min (1.0f, breathEnable + enStep) : std::max (0.0f, breathEnable - enStep);
+            essEnable = ess ? std::min (1.0f, essEnable + enStep) : std::max (0.0f, essEnable - enStep);
+            mask = breathEnable > 0.0f ? maskFor (playIndex, fadeSamples) * breathEnable : (inRegion = false, 0.0f);
+            const float essTarget = essEnable > 0.0f ? essMaskFor (playIndex) * essEnable : 0.0f;
+            essSmooth = essTarget + essCoef * (essSmooth - essTarget);
+            essMask = essSmooth < 1.0e-4f ? 0.0f : essSmooth;
 
             // 3. Línea de retardo y ganancia.
-            const float outGain = settings.listenBreaths ? mask
-                                                         : (mask > 0.0f ? dbToGain (-reductionDb * mask) : 1.0f);
+            const float outGain = listen ? mask
+                                         : (mask > 0.0f ? dbToGain (-reductionDb * mask) : 1.0f);
+            // De-esser: los agudos de la "s" bajan exactamente essDb (sin compresión).
+            const float hfCut = listen ? 0.0f : (essMask > 0.0f ? 1.0f - dbToGain (-essDb * essMask) : 0.0f);
             // Room tone: rellena exactamente la potencia de sala que quita la atenuación,
             // así el fondo no "se cae" durante la respiración.
             const float room = nextRoomSample();
-            const float fill = (! settings.listenBreaths && settings.roomMode != 0 && outGain < 1.0f)
+            const float fill = (! listen && settings.roomMode != 0 && outGain < 1.0f)
                                    ? room * std::sqrt (std::max (0.0f, 1.0f - outGain * outGain)) : 0.0f;
             float inPeak = 0.0f, outPeak = 0.0f;
             for (int ch = 0; ch < nch; ++ch)
             {
+                // Agudos de la entrada (filtro de fase lineal), a su línea de retardo.
+                float hfOut = 0.0f;
+                {
+                    float* hist = &firHist[(size_t) ch * (size_t) firLen * 2];
+                    hist[firPos] = hist[firPos + firLen] = data[ch][n];
+                    const float* x = hist + firPos + 1; // x[0] la más vieja .. x[firLen-1] la actual
+                    float acc = fir[(size_t) firHalf] * x[firHalf];
+                    for (int k = 0; k < firHalf; ++k)
+                        acc += fir[(size_t) k] * (x[k] + x[firLen - 1 - k]);
+                    float& hslot = hfRing[(size_t) (ch * hfDelay + hfPos)];
+                    hfOut = hslot;
+                    hslot = acc;
+                }
+
                 float& slot = delayRing[(size_t) (ch * stride + delayPos)];
                 const float delayed = slot;
                 slot = data[ch][n];
-                data[ch][n] = delayed * outGain + fill;
+                data[ch][n] = listen ? delayed * outGain + hfOut * essMask
+                                     : (delayed - hfOut * hfCut) * outGain + fill;
                 inPeak = std::max (inPeak, std::abs (delayed));
                 outPeak = std::max (outPeak, std::abs (data[ch][n]));
             }
             delayPos = (delayPos + 1) % stride;
+            firPos = (firPos + 1) % firLen;
+            hfPos = (hfPos + 1) % hfDelay;
 
             // 4. Datos para la gráfica (solo lectura del audio, no lo cambia).
             pending.inputPeak = std::max (pending.inputPeak, inPeak);
             pending.outputPeak = std::max (pending.outputPeak, outPeak);
             pending.mask = std::max (pending.mask, mask);
+            pending.essMask = std::max (pending.essMask, essMask);
             if (++pendingCount >= displayStride)
             {
                 auto& slotD = displayRing[displayWrite.load (std::memory_order_relaxed) % displayRingSize];
                 slotD.inputPeak.store (pending.inputPeak, std::memory_order_relaxed);
                 slotD.outputPeak.store (pending.outputPeak, std::memory_order_relaxed);
                 slotD.mask.store (pending.mask, std::memory_order_relaxed);
+                slotD.essMask.store (pending.essMask, std::memory_order_relaxed);
                 displayWrite.fetch_add (1, std::memory_order_release);
                 pending = {};
                 pendingCount = 0;
@@ -314,6 +384,11 @@ public:
     {
         return settings.listenBreaths ? 0.0f : std::clamp (settings.reductionDb, 0.0f, 60.0f) * mask;
     }
+    float getEssMask() const noexcept { return essMask; }
+    float getEssReductionDb() const noexcept
+    {
+        return settings.listenBreaths ? 0.0f : std::clamp (settings.essReductionDb, 0.0f, 24.0f) * essMask;
+    }
     const FrameFeatures& getLastFeatures() const noexcept { return last; }
     float getVoiceLevelDb() const noexcept { return voiceLevelDb; }
     float getFloorDb() const noexcept { return floorDb; }
@@ -329,7 +404,7 @@ public:
     {
         const auto& d = displayRing[index % displayRingSize];
         return { d.inputPeak.load (std::memory_order_relaxed), d.outputPeak.load (std::memory_order_relaxed),
-                 d.mask.load (std::memory_order_relaxed) };
+                 d.mask.load (std::memory_order_relaxed), d.essMask.load (std::memory_order_relaxed) };
     }
     double getDisplayPointSeconds() const noexcept { return displayStride / fs; }
 
@@ -406,6 +481,29 @@ private:
 
         const double x = std::clamp (std::min (fromStart, toEnd) / fadeSamples, 0.0, 1.0);
         return (float) (0.5 - 0.5 * std::cos (3.14159265358979323846 * x));
+    }
+
+    // Máscara de eses para la muestra 'index': valor de cada salto ensanchado un
+    // salto a cada lado (la atenuación empieza un poco antes de la "s" y acaba un
+    // poco después) e interpolado entre centros de trama; luego curva de coseno.
+    float sibAt (long long h) const noexcept { return known (h) ? sibRing[(size_t) (h % ringSize)] : 0.0f; }
+    float sibWide (long long h) const noexcept { return std::max (sibAt (h), std::max (sibAt (h - 1), sibAt (h + 1))); }
+    float essMaskFor (long long index) noexcept
+    {
+        if (index < 0) return 0.0f;
+        const double t = (double) (index + frameSize / 2) / hop - 1.0; // posición en saltos
+        const long long h = (long long) std::floor (t);
+        if (h != essCacheHop || hopsDone != essCacheDone)
+        {
+            essCacheHop = h;
+            essCacheDone = hopsDone;
+            essA = sibWide (h);
+            essB = sibWide (h + 1);
+        }
+        if (essA <= 0.0f && essB <= 0.0f) return 0.0f;
+        const float fr = (float) (t - (double) h);
+        const float v = essA + (essB - essA) * fr;
+        return 0.5f - 0.5f * std::cos (3.14159265f * std::clamp (v, 0.0f, 1.0f));
     }
 
     void setBreath (long long h, bool on) noexcept
@@ -664,6 +762,25 @@ private:
             }
         }
 
+        // De-esser: cuánto es "s" esta trama (0..1). Agudos (5-12 kHz) por encima de
+        // la banda media, con nivel de voz y no de ruido de fondo. Las vocales
+        // cantadas quedan por debajo de -9 dB; las eses, por encima de 0 dB.
+        {
+            const float es = std::clamp (settings.essSensitivity, 0.0f, 100.0f) / 100.0f;
+            const float thr = 6.0f - 12.0f * es;
+            float v = std::clamp ((f.sibilanceDb - (thr - 3.0f)) / 6.0f, 0.0f, 1.0f);
+            if (f.levelDb < floorDb + 8.0f || f.levelDb < voiceLevelDb - 45.0f || f.levelDb < -75.0f) v = 0.0f;
+            sibRing[(size_t) (h % ringSize)] = v;
+            // Una "t", "k" o "ch" da agudos de 5-35 ms: solo cuenta una "s" de 40 ms o más.
+            if (v > 0.0f) ++sibRunHops;
+            else
+            {
+                if (sibRunHops > 0 && sibRunHops < minEssHops)
+                    for (long long k = h - sibRunHops; k < h; ++k) sibRing[(size_t) (k % ringSize)] = 0.0f;
+                sibRunHops = 0;
+            }
+        }
+
         learnRoom (f, inTail, protectHops);
         last = f;
     }
@@ -784,6 +901,13 @@ private:
     int confirmHops = 8, longRunHops = 15, shortRunHops = 28, bridgeHops = 15, backHops = 23, guardHops = 8, fadeHops = 8, minRegionHops = 6, delaySamples = 0;
 
     std::vector<float> window, windowAc, windowAcInv, analysisRing, delayRing;
+    // De-esser
+    std::vector<float> fir, firHist, hfRing, sibRing;
+    int firLen = 129, firHalf = 64, firPos = 0, hfDelay = 1, hfPos = 0;
+    float essMask = 0.0f, essSmooth = 0.0f, essA = 0.0f, essB = 0.0f;
+    long long essCacheHop = -1, essCacheDone = -1;
+    int sibRunHops = 0, minEssHops = 8;
+    float breathEnable = 1.0f, essEnable = 0.0f;
     std::vector<std::complex<float>> spectrum;
     std::vector<unsigned char> breathRing, voicedRing, softRing;
     std::vector<float> levelRing;
@@ -829,7 +953,7 @@ private:
     float mask = 0.0f;
     FrameFeatures last;
 
-    struct AtomicPoint { std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f }, mask { 0.0f }; };
+    struct AtomicPoint { std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f }, mask { 0.0f }, essMask { 0.0f }; };
     AtomicPoint displayRing[displayRingSize];
     std::atomic<unsigned> displayWrite { 0 };
     DisplayPoint pending;
