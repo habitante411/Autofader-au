@@ -513,6 +513,11 @@ void MatizView::tick()
 juce::String MatizView::unmaskText() const
 {
     if (p.unmaskDone) return tr ("Propuesta aplicada: esta pista cede solo cuando suena la otra. Con Buscar otra vez vuelve a escuchar contando con lo ya aplicado.");
+    if (p.unmasker.getState() == Unmasker::State::waiting || ! p.sidechainOn())
+    {
+        if (p.isLinked()) return tr ("Dale a reproducir donde suenen las dos: escucho «{1}» a la vez que esta pista.", p.linkedTrack());
+        if (p.sideSilent()) return tr ("Por la cadena lateral no llega sonido. En Destaca puedes elegir directamente la pista que quieres que se oiga: basta con que lleve un Matiz.");
+    }
     if (! p.sidechainOn() || p.unmasker.getState() == Unmasker::State::waiting) return tr ("Pon Matiz en la pista que debe ceder (la guitarra) y elige la que quieres que se oiga (la voz) en Cadena lateral, arriba a la derecha de la ventana. Luego dale a reproducir.");
     switch (p.unmasker.getState())
     {
@@ -552,7 +557,7 @@ juce::String MatizView::pairText() const
     switch (p.updatePair())
     {
         case MatizProcessor::PairState::copy: return tr ("Por la cadena lateral llega esta misma pista, no otra. Elige allí la otra pista.");
-        case MatizProcessor::PairState::waiting: return tr ("Para dos pistas con el mismo peso: dos guitarras, un piano y un pad… Elige la otra en Cadena lateral, arriba a la derecha de la ventana, y dale a reproducir.");
+        case MatizProcessor::PairState::waiting: return tr ("Para dos pistas con el mismo peso: dos guitarras, un piano y un pad… Elige la otra en Cadena lateral, arriba a la derecha de la ventana, y dale a reproducir.") + " " + tr ("Si la otra ya lleva Matiz, puedes elegirla aquí abajo sin usar la cadena lateral.");
         default: return p.pairProgress() <= 0 ? tr ("Dale a reproducir en una parte donde suenen las dos pistas. Bastan unos 5 segundos.") : tr ("Escuchando las dos pistas a la vez… {1} %", juce::roundToInt (p.pairProgress() * 100));
     }
 }
@@ -595,9 +600,9 @@ juce::String MatizView::adaptText() const
 
 void MatizView::nameKinds()
 {
-    if (const auto t = tr ("La otra: {1}", p.pairMate() != nullptr ? p.pairMate()->displayName() : p.pairOffered ? p.pairFrom : tr ("cadena lateral")) + u (" ▾"); mateB.getButtonText() != t) mateB.setButtonText (t);
+    if (const auto t = tr ("La otra: {1}", p.pairMate() != nullptr ? p.pairMate()->displayName() : p.pairOffered ? p.pairFrom : p.isLinked() ? p.linkedTrack() : tr ("cadena lateral")) + u (" ▾"); mateB.getButtonText() != t) mateB.setButtonText (t);
     const auto name = [] (const Instrument* k) { return k != nullptr ? tr (k->name) : tr ("sin indicar"); };
-    ownB.setButtonText ((adaptCard ? (p.adapter.kind != nullptr ? tr (p.adapter.kind->name) : tr ("Su propio tono")) : tr ("Esta: {1}", name (p.unmasker.own))) + u (" ▾")); starB.setButtonText (tr ("Destaca: {1}", name (p.unmasker.star)) + u (" ▾"));
+    ownB.setButtonText ((adaptCard ? (p.adapter.kind != nullptr ? tr (p.adapter.kind->name) : tr ("Su propio tono")) : tr ("Esta: {1}", name (p.unmasker.own))) + u (" ▾")); starB.setButtonText (tr ("Destaca: {1}", p.isLinked() ? p.linkedTrack() : name (p.unmasker.star)) + u (" ▾"));
     if (p.micIndex >= 0) { const auto& m = mics::all()[(size_t) p.micIndex]; look::dress (micB, micIcons (m)[1].toRawUTF8()); micB.setButtonText (tr (m.type) + u (" ▾")); } else { look::dress (micB, "mic"); micB.setButtonText (tr ("Micro sin indicar") + u (" ▾")); }
     ownB.setTooltip (adaptCard ? tr ("Di qué suena en esta pista y la propuesta se ajusta a ese instrumento. Su propio tono: solo corrige lo que sobra.") : tr ("Qué suena en esta pista, la que cede. Se respeta su cuerpo."));
 }
@@ -610,6 +615,13 @@ void MatizView::kindMenu (juce::TextButton& from, bool star)
         if (s == nullptr) return; s->p.setKind (star, k);
         s->analyseAgain();
     };
+    if (star && ! adaptCard)
+    {
+        const auto link = [s] (MatizProcessor* o) { return [s, o] { if (s == nullptr || (o != nullptr && ! MatizProcessor::others (&s->p).contains (o))) return; s->p.linkTo (o); s->chosen.clear(); s->layoutUnmask(); }; };
+        m.addSectionHeader (tr ("De dónde se escucha")); m.addItem (tr ("La cadena lateral"), true, ! p.isLinked(), link (nullptr));
+        for (auto* o : MatizProcessor::others (&p)) m.addItem (tr ("Pista: {1}", o->displayName()), true, p.isLinked() && p.linkedTrack() == o->displayName(), link (o));
+        m.addSectionHeader (tr ("Qué suena en ella"));
+    }
     m.addItem (adaptCard ? tr ("Su propio tono") : tr ("sin indicar"), true, now == nullptr, [pick] { pick (nullptr); }); m.addSeparator(); bool inside = false;
     const auto close = [&] { if (sub.getNumItems() > 0) m.addSubMenu (tr (group), sub, true, nullptr, inside); sub = {}; inside = false; };
     for (const auto& k : instruments())

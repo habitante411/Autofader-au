@@ -22,3 +22,12 @@ La CI (`.github/workflows/matiz.yml`) compila en macOS, pasa las pruebas y `auva
 
 - **Adaptar**: escucha unos 8 segundos de la pista y propone una EQ para ese sonido (corte de lo que hay por debajo, bandas fijas para lo que sobra siempre, dinámicas para lo que salta a ratos). No cambia nada hasta Aplicar. `Source/dsp/Adapt.h`.
 - 48 presets de fábrica por grupos (los 14 de la 1.0 conservan su número). Al elegir uno, los umbrales relativos de sus bandas dinámicas se ajustan a lo que ha sonado en la pista.
+
+## 1.5
+
+- **Hacer hueco sin cadena lateral**: en Destaca se puede elegir directamente otra pista del proyecto que lleve un Matiz. La escucha va un bloque de audio por detrás, no añade latencia y se guarda con el proyecto (por nombre de pista). Las bandas que pone Hacer hueco reaccionan a esa misma pista.
+- Si esta pista suena y por la cadena lateral no llega nada, la tarjeta lo dice en vez de repetir las instrucciones.
+
+## 1.6
+
+- **Complementar**: dos señales con el mismo peso se reparten los medios graves y los medios agudos. Se elige quién destaca en cada zona y si suave, medio o fuerte. Campanas anchas, como mucho +2,4 y −3,6 dB. La otra mitad la pone el Matiz de la otra pista: a la vez si se ven, o preparada para aplicarla allí. `Source/dsp/Pair.h`.

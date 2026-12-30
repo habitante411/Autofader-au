@@ -36,6 +36,16 @@ struct Spectrum
     Spectrum() { now.fill (-120); peak.fill (-120); }
 };
 
+// Lo que suena en una pista, para que otro Matiz del mismo proyecto lo escuche sin depender de la
+// cadena lateral de Logic. Escribe un solo hilo (el de audio de su pista) y pueden leer varios.
+struct Tap
+{
+    static constexpr int size = 1 << 16;
+    std::vector<std::atomic<float>> data = std::vector<std::atomic<float>> ((size_t) size); std::atomic<juce::int64> head { 0 };
+    void put (juce::int64 at, float v) noexcept { data[(size_t) (at & (size - 1))].store (v, std::memory_order_relaxed); }
+    float get (juce::int64 at) const noexcept { return data[(size_t) (at & (size - 1))].load (std::memory_order_relaxed); }
+};
+
 class MatizProcessor : public juce::AudioProcessor, private juce::Timer, private juce::AudioProcessorListener
 {
 public:
@@ -128,6 +138,11 @@ public:
     int  matchTo (const std::array<float, matiz::kGrid>& reference, int bands); // cuántas bandas ha puesto, -1 si aún no ha oído bastante
     void tick() { timerCallback(); }
 
+    // Escuchar directamente a otra pista con Matiz, en vez de la cadena lateral de Logic (hilo de mensajes)
+    void linkTo (MatizProcessor*); // nullptr: vuelve a la cadena lateral
+    bool isLinked() const noexcept { return linkName.isNotEmpty(); } juce::String linkedTrack() const { return linkName; }
+    bool sideSilent() const noexcept { return silentFor > 3; } // esta pista suena y por la otra no llega nada
+
     // Otras instancias de Matiz en el proyecto
     static juce::Array<MatizProcessor*> others (const MatizProcessor*);
     juce::String displayName() const;
@@ -170,6 +185,8 @@ private:
     std::vector<float> monoIn; int fftSize = 4096; matiz::RealFft fft; std::vector<float> win, fr, fi, ft; double rate = 48000, unmaskRate = 0;
     std::atomic<bool> fresh { false };
     juce::String trackName; juce::CriticalSection nameLock;
+    const std::shared_ptr<Tap> tap = std::make_shared<Tap>(); std::shared_ptr<Tap> heard; juce::SpinLock heardLock; juce::int64 readAt = -1; std::vector<float> linkIn;
+    juce::String linkName; MatizProcessor* linked = nullptr; double silentFor = 0; void keepLink(); void listenTo (MatizProcessor*);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MatizProcessor)
 };

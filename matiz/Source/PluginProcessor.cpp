@@ -347,7 +347,7 @@ bool MatizProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 void MatizProcessor::prepareToPlay (double sampleRate, int block)
 {
     livePhase = juce::roundToInt (raw.phase->load()); liveRes = juce::roundToInt (raw.resolution->load());
-    engine.prepare (sampleRate); rate = sampleRate; monoIn.assign ((size_t) juce::jmax (block, 8192), 0);
+    engine.prepare (sampleRate); rate = sampleRate; monoIn.assign ((size_t) juce::jmax (block, 8192), 0); linkIn = monoIn; readAt = -1;
     prepared = true; fresh = true;
     if (const int l = engine.latencyFor ((Phase) livePhase.load(), liveRes.load()); l != getLatencySamples()) setLatencySamples (l);
 }
@@ -366,6 +366,13 @@ void MatizProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     auto main = getBusBuffer (buffer, true, 0); const int n = main.getNumSamples(), nc = main.getNumChannels(); if (n == 0 || nc == 0) return;
     const float* sc[2] = {}; int scCh = 0;
     if (auto* bus = getBus (true, 1); bus != nullptr && bus->isEnabled()) { auto b = getBusBuffer (buffer, true, 1); scCh = juce::jmin (2, b.getNumChannels()); for (int i = 0; i < scCh; ++i) sc[i] = b.getReadPointer (i); }
+    // Si se ha elegido otra pista con Matiz, se la escucha a ella. Va un bloque por detrás: así da igual cuál procese antes Logic.
+    if (const juce::SpinLock::ScopedTryLockType l (heardLock); l.isLocked() && heard != nullptr && n <= (int) linkIn.size())
+    {
+        const auto head = heard->head.load (std::memory_order_acquire); if (readAt < 0 || readAt > head || head - readAt > 6 * juce::jmax (n, 512)) readAt = juce::jmax ((juce::int64) 0, head - 2 * n);
+        const bool there = head - readAt >= n; for (int i = 0; i < n; ++i) linkIn[(size_t) i] = there ? heard->get (readAt + i) : 0; if (there) readAt += n;
+        sc[0] = linkIn.data(); sc[1] = nullptr; scCh = 1;
+    }
     scBus.store (scCh > 0, std::memory_order_relaxed);
     const bool room = fifo.getFreeSpace() >= n && n <= (int) monoIn.size();
     if (room) for (int i = 0; i < n; ++i) { float v = 0; for (int c = 0; c < nc; ++c) v += main.getSample (c, i); monoIn[(size_t) i] = v / (float) nc; }
@@ -374,13 +381,28 @@ void MatizProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     const auto at = [&] (int i) { return (size_t) ((i < n1 ? s1 + i : s2 + i - n1) * 3); };
     if (room) for (int i = 0; i < n; ++i) { auto* d = fifoData.data() + at (i); d[0] = monoIn[(size_t) i]; d[2] = scCh == 0 ? 0 : scCh == 1 ? sc[0][i] : 0.5f * (sc[0][i] + sc[1][i]); }
     engine.process (main.getArrayOfWritePointers(), nc, n, scCh > 0 ? sc : nullptr, scCh);
+    { const auto h = tap->head.load (std::memory_order_relaxed); for (int i = 0; i < n; ++i) { float v = 0; for (int c = 0; c < nc; ++c) v += main.getSample (c, i); tap->put (h + i, v / (float) nc); } tap->head.store (h + n, std::memory_order_release); }
     if (room) { for (int i = 0; i < n; ++i) { float v = 0; for (int c = 0; c < nc; ++c) v += main.getSample (c, i); fifoData[at (i) + 1] = v / (float) nc; } fifo.finishedWrite (n1 + n2); }
 }
 
 //============================================================================== Análisis (hilo de mensajes)
 void MatizProcessor::timerCallback() {
     if (roomReset && canResetRoom()) { roomReset = false; unmaskDone = true; } // se deshizo el Restablecer de Hacer hueco
-    updateLatency(); pullAnalyser(); remember(); }
+    keepLink(); updateLatency(); pullAnalyser(); remember(); }
+
+void MatizProcessor::listenTo (MatizProcessor* o)
+{
+    linked = o; auto t = o != nullptr ? o->tap : nullptr; { const juce::SpinLock::ScopedLockType l (heardLock); heard.swap (t); readAt = -1; } // el anterior se suelta aquí, fuera del hilo de audio
+    if (! unmaskDone) unmasker.restart(); side = Spectrum(); silentFor = 0;
+}
+void MatizProcessor::linkTo (MatizProcessor* o) { linkName = o != nullptr ? o->displayName() : juce::String(); listenTo (o); }
+void MatizProcessor::keepLink() // al abrir el proyecto, las pistas y sus nombres llegan en cualquier orden
+{
+    if (linkName.isEmpty()) return; const auto all = others (this);
+    if (linked != nullptr && all.contains (linked)) { linkName = linked->displayName(); return; }
+    if (linked != nullptr) listenTo (nullptr);
+    for (auto* o : all) if (o->displayName() == linkName) { listenTo (o); return; }
+}
 
 void MatizProcessor::pullAnalyser()
 {
@@ -403,6 +425,7 @@ void MatizProcessor::pullAnalyser()
         std::memmove (r.data(), r.data() + m, sizeof (float) * (size_t) (fftSize - m)); std::memcpy (r.data() + fftSize - m, scratch[k].data() + n - m, sizeof (float) * (size_t) m);
     }
     adapter.push (scratch[0].data(), n);
+    { double own = 0, other = 0; for (int i = 0; i < n; ++i) { own += scratch[0][(size_t) i] * scratch[0][(size_t) i]; other += scratch[2][(size_t) i] * scratch[2][(size_t) i]; } if (other / n > 1e-8) silentFor = 0; else if (own / n > 1e-6) silentFor = juce::jmin (silentFor + n / rate, 60.0); }
     if (scBus.load() && ! unmaskDone) unmasker.push (scratch[1].data(), scratch[2].data(), n, scratch[0].data());
     if (frozen) return;
     const double dt = n / rate; measure (input, ring[0], dt); measure (post, ring[1], dt); if (scBus.load()) measure (side, ring[2], dt);
@@ -514,6 +537,7 @@ MatizProcessor* MatizProcessor::pairMate() const { if (mateId.isNotEmpty()) for 
 
 MatizProcessor* MatizProcessor::findMate() const // la instancia cuya salida es lo que llega por la cadena lateral, solo si no hay duda
 {
+    if (linked != nullptr && others (this).contains (linked)) return linked; // elegida a mano: es esa
     if (! scBus.load() || side.seconds < 2) return nullptr; const auto s = average (side); MatizProcessor* best = nullptr; double d1 = 99, d2 = 99;
     for (auto* o : others (this)) if (o->post.seconds >= 2) { const double d = pairDistance (average (o->post), s); if (d < d1) { d2 = d1; d1 = d; best = o; } else d2 = juce::jmin (d2, d); }
     return d1 < 2.5 && d2 > d1 + 1 ? best : nullptr;
@@ -600,7 +624,7 @@ void MatizProcessor::getStateInformation (juce::MemoryBlock& dest)
     if (auto xml = state.copyState().createXml())
     {
         xml->setAttribute ("slot", slot); xml->setAttribute ("viewW", viewW); xml->setAttribute ("viewH", viewH); xml->setAttribute ("viewSet", viewSet); xml->setAttribute ("kind", unmasker.own != nullptr ? unmasker.own->code : ""); xml->setAttribute ("star", unmasker.star != nullptr ? unmasker.star->code : ""); xml->setAttribute ("adapted", juce::String (adapted.to_string())); xml->setAttribute ("otherAdapted", juce::String (otherAdapted.to_string())); if (micIndex >= 0) { const auto& m = mics::all()[(size_t) micIndex]; xml->setAttribute ("micType", juce::String::fromUTF8 (m.type)); xml->setAttribute ("micPattern", juce::String::fromUTF8 (m.pattern)); }
-        xml->setAttribute ("roomed", juce::String (roomed.to_string())); xml->setAttribute ("otherRoomed", juce::String (otherRoomed.to_string())); xml->setAttribute ("unmaskDone", unmaskDone);
+        xml->setAttribute ("roomed", juce::String (roomed.to_string())); xml->setAttribute ("otherRoomed", juce::String (otherRoomed.to_string())); xml->setAttribute ("unmaskDone", unmaskDone); xml->setAttribute ("link", linkName);
         xml->setAttribute ("paired", juce::String (paired.to_string())); xml->setAttribute ("otherPaired", juce::String (otherPaired.to_string())); xml->setAttribute ("pairId", uid); if (mateId.isNotEmpty()) xml->setAttribute ("pairMate", mateId); if (pair.valid() && ! pairOffered) xml->setAttribute ("pair", pairText (pair) + (pairTouched ? " 1" : " 0"));
         auto* o = xml->createNewChildElement ("OtroAB"); for (size_t i = 0; i < soundParams.size(); ++i) o->setAttribute (soundParams[i]->paramID, (double) otherSlot[i]);
         auto* v = xml->createNewChildElement ("Vista"); viewOptions.copyToXmlAttributes (*v);
@@ -615,10 +639,10 @@ void MatizProcessor::setStateInformation (const void* data, int size)
     const auto bits = [&] (const char* k) { const auto s = xml->getStringAttribute (k); return s.length() == kBands && s.containsOnly ("01") ? std::bitset<kBands> (s.toStdString()) : std::bitset<kBands>(); }; adapted = bits ("adapted"); setKind (false, findInstrument (xml->getStringAttribute ("kind").toRawUTF8())); setKind (true, findInstrument (xml->getStringAttribute ("star").toRawUTF8())); otherAdapted = bits ("otherAdapted"); roomed = bits ("roomed"); otherRoomed = bits ("otherRoomed"); roomReset = false; paired = bits ("paired"); otherPaired = bits ("otherPaired"); mateId = xml->getStringAttribute ("pairMate"); pairOffered = false; pair = pairFromText (xml->getStringAttribute ("pair")); pairTouched = xml->getStringAttribute ("pair").endsWith (" 1");
     { const auto id = xml->getStringAttribute ("pairId"); bool used = id.isEmpty(); for (auto* o : others (this)) used |= o->uid == id; if (! used) uid = id; } // una pista duplicada no comparte identidad
     setMic (mics::find (xml->getStringAttribute ("micType").toStdString(), xml->getStringAttribute ("micPattern").toStdString()));
-    unmaskDone = xml->getBoolAttribute ("unmaskDone");
+    unmaskDone = xml->getBoolAttribute ("unmaskDone"); linkName = xml->getStringAttribute ("link"); listenTo (nullptr);
     if (auto* o = xml->getChildByName ("OtroAB")) { for (size_t i = 0; i < soundParams.size(); ++i) otherSlot[i] = (float) o->getDoubleAttribute (soundParams[i]->paramID, otherSlot[i]); xml->removeChildElement (o, true); }
     if (auto* v = xml->getChildByName ("Vista")) { viewOptions.setFromXmlAttributes (*v); xml->removeChildElement (v, true); }
-    for (auto* a : { "slot", "viewW", "viewH", "viewSet", "kind", "star", "adapted", "otherAdapted", "micType", "micPattern", "roomed", "otherRoomed", "unmaskDone", "paired", "otherPaired", "pairId", "pairMate", "pair" }) xml->removeAttribute (a);
+    for (auto* a : { "slot", "viewW", "viewH", "viewSet", "kind", "star", "adapted", "otherAdapted", "micType", "micPattern", "roomed", "otherRoomed", "unmaskDone", "paired", "otherPaired", "pairId", "pairMate", "pair", "link" }) xml->removeAttribute (a);
     state.replaceState (juce::ValueTree::fromXml (*xml));
     updateLatency(); history = { snapshot() }; historyPos = 0; edited = false;
 }
