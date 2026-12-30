@@ -264,6 +264,19 @@ static void testTk (double fs)
     char msg[160];
     std::snprintf (msg, sizeof msg, "La vocal que sigue al golpe no se toca (peor %.2f dB)", worst);
     check (worst > -0.2, msg);
+
+    // Con Respiraciones y T·K·CH activos, una respiración baja solo lo suyo (no se suman).
+    const auto sc = testsig::makeScene (fs);
+    debreath::Settings both;
+    both.reductionDb = 9.0f;
+    both.tkOn = true;
+    both.roomMode = 0;
+    const auto o2 = run (sc.audio, fs, both, latency);
+    double deepest = 0.0;
+    for (const auto& br : sc.breaths)
+        deepest = std::min (deepest, gainDb (sc.audio, o2, latency, fs, br.start + 0.03, br.start + 0.12));
+    std::snprintf (msg, sizeof msg, "Respiraciones + T·K·CH: el arranque de la respiración no pasa de -9 dB (%.1f)", deepest);
+    check (deepest > -10.0, msg);
 }
 
 static void testBlockSizeIndependence()

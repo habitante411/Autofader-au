@@ -350,12 +350,15 @@ public:
             const long long playIndex = samplesSeen - 1 - delaySamples;
             breathEnable = breaths ? std::min (1.0f, breathEnable + enStep) : std::max (0.0f, breathEnable - enStep);
             essEnable = ess ? std::min (1.0f, essEnable + enStep) : std::max (0.0f, essEnable - enStep);
-            mask = breathEnable > 0.0f ? maskFor (playIndex, fadeSamples) * breathEnable : (inRegion = false, 0.0f);
+            // La máscara de respiración se calcula siempre: el botón T·K·CH la usa para no
+            // tomar el arranque de una respiración por un golpe.
+            const float breathRaw = maskFor (playIndex, fadeSamples);
+            mask = breathRaw * breathEnable;
             tkEnable = tk ? std::min (1.0f, tkEnable + enStep) : std::max (0.0f, tkEnable - enStep);
             const float essRaw = (essEnable > 0.0f || tkEnable > 0.0f) ? essMaskFor (playIndex) : 0.0f;
             const float essTarget = essRaw * essEnable;
             // Una "s" es cosa del botón Eses: el de t/k/ch no la toca.
-            tkMask = tkEnable > 0.0f ? tkMaskFor (playIndex) * tkEnable * (1.0f - essRaw) : 0.0f;
+            tkMask = tkEnable > 0.0f ? tkMaskFor (playIndex) * tkEnable * (1.0f - essRaw) * (1.0f - breathRaw) : 0.0f;
             essSmooth = essTarget + essCoef * (essSmooth - essTarget);
             essMask = essSmooth < 1.0e-4f ? 0.0f : essSmooth;
 
@@ -626,7 +629,17 @@ private:
             on = loud && hDb - prevMin >= riseDb && hDb > lDb + overLf;
         else
         {
-            on = loud && hDb > lDb - 3.0f && tkBurst < 150 && hDb > tkPeakDb - 24.0f;
+            on = loud && hDb > lDb - 3.0f && hDb > tkPeakDb - 24.0f;
+            // Más de 130 ms de agudos no es una t, k ni ch (es aire o una fricativa larga):
+            // se borra entero (aún no ha sonado: el lookahead es de ~165 ms).
+            if (on && tkBurst >= tkMaxMs)
+            {
+                for (int k = 1; k <= tkBurst; ++k) tkMarks[(size_t) ((ms - k) % tkMarkSize)] = 0;
+                tkMarks[(size_t) (ms % tkMarkSize)] = 0;
+                ++tkBurst;
+                return;
+            }
+            if (tkBurst > tkMaxMs) { if (! on) tkBurst = 0; tkMarks[(size_t) (ms % tkMarkSize)] = 0; return; }
             if (! on && lDb > hDb)
                 for (int k = 1; k <= 3 && k <= tkBurst; ++k) tkMarks[(size_t) ((ms - k) % tkMarkSize)] = 0; // la vocal arranca limpia
         }
@@ -1059,7 +1072,7 @@ private:
     // T, K, CH
     std::vector<float> tkFir, tkHist, tkRing;
     int tkLen = 241, tkHalf = 120, tkPos = 0, tkDelay = 1, tkRPos = 0, msSamples = 48, tkMsCount = 0, tkBurst = 0;
-    static constexpr int tkMarkSize = 1024, hfHistSize = 32;
+    static constexpr int tkMarkSize = 1024, hfHistSize = 32, tkMaxMs = 130;
     std::vector<unsigned char> tkMarks;
     float hfHistDb[hfHistSize] {};
     long long tkMs = 0;

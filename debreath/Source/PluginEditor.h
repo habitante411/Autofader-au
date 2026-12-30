@@ -119,8 +119,8 @@ private:
     dbui::Segmented listenMode { { "Normal", juce::CharPointer_UTF8 ("Solo lo detectado") } };
     std::unique_ptr<juce::ParameterAttachment> listenAttachment;
 
-    dbui::KnobCard sensitivity { "SENSIBILIDAD", juce::CharPointer_UTF8 ("Qué cuenta como respiración"), dbui::colours::amber };
-    dbui::KnobCard reduction   { juce::CharPointer_UTF8 ("REDUCCIÓN"), juce::CharPointer_UTF8 ("Cuánto baja cada respiración"), dbui::colours::amber };
+    dbui::KnobCard sensitivity { "SENSIBILIDAD", juce::CharPointer_UTF8 ("Qué cuenta"), dbui::colours::amber };
+    dbui::KnobCard reduction   { juce::CharPointer_UTF8 ("REDUCCIÓN"), juce::CharPointer_UTF8 ("Cuánto baja"), dbui::colours::amber };
     dbui::KnobCard fade        { "SUAVIZADO", "Fundido de entrada y salida", dbui::colours::grey };
     dbui::KnobCard roomTone    { "ROOM TONE", "Nivel del relleno de sala", dbui::colours::teal };
     dbui::KnobCard essSensitivity { "SENSIBILIDAD", juce::CharPointer_UTF8 ("Qué cuenta como «s»"), dbui::colours::ess };
