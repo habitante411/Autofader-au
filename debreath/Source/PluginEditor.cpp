@@ -621,7 +621,7 @@ void DeBreathEditor::paintGraph (juce::Graphics& g, juce::Rectangle<float> b)
     };
     item (colours::voice, 8.0f, "Voz");
     item (colours::amber, 8.0f, juce::CharPointer_UTF8 ("Respiración"));
-    item (colours::ess, 8.0f, juce::CharPointer_UTF8 ("Ese (solo agudos)"));
+    item (colours::ess, 8.0f, juce::CharPointer_UTF8 ("Ese"));
     item (colours::tk, 8.0f, juce::CharPointer_UTF8 ("T · K · CH"));
     item (colours::text, 3.0f, juce::CharPointer_UTF8 ("Reducción"));
 

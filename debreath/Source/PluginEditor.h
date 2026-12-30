@@ -124,13 +124,13 @@ private:
     dbui::KnobCard fade        { "SUAVIZADO", "Fundido de entrada y salida", dbui::colours::grey };
     dbui::KnobCard roomTone    { "ROOM TONE", "Nivel del relleno de sala", dbui::colours::teal };
     dbui::KnobCard essSensitivity { "SENSIBILIDAD", juce::CharPointer_UTF8 ("Qué cuenta como «s»"), dbui::colours::ess };
-    dbui::KnobCard essReduction   { juce::CharPointer_UTF8 ("REDUCCIÓN"), juce::CharPointer_UTF8 ("Cuánto bajan los agudos"), dbui::colours::ess };
+    dbui::KnobCard essReduction   { juce::CharPointer_UTF8 ("REDUCCIÓN"), juce::CharPointer_UTF8 ("Cuánto baja"), dbui::colours::ess };
     dbui::KnobCard tkSensitivity  { "SENSIBILIDAD", juce::CharPointer_UTF8 ("Qué cuenta como golpe"), dbui::colours::tk };
     dbui::KnobCard tkReduction    { juce::CharPointer_UTF8 ("REDUCCIÓN"), juce::CharPointer_UTF8 ("Cuánto baja cada golpe"), dbui::colours::tk };
     std::unique_ptr<SliderAttachment> sensitivityAtt, reductionAtt, fadeAtt, roomLevelAtt, essSensAtt, essRedAtt, tkSensAtt, tkRedAtt;
 
     dbui::GroupToggle breathsToggle { "RESPIRACIONES", juce::CharPointer_UTF8 ("Atenúa cada respiración entera"), dbui::colours::amber };
-    dbui::GroupToggle essToggle { "ESES", juce::CharPointer_UTF8 ("Solo sus agudos"), dbui::colours::ess };
+    dbui::GroupToggle essToggle { "ESES", juce::CharPointer_UTF8 ("Baja cada ese entera"), dbui::colours::ess };
     dbui::GroupToggle tkToggle { juce::CharPointer_UTF8 ("T · K · CH"), juce::CharPointer_UTF8 ("Golpes, desde 1,5 kHz"), dbui::colours::tk };
     std::unique_ptr<juce::ParameterAttachment> breathsAttachment, essAttachment, tkAttachment;
     void updateGroups();

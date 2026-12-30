@@ -194,7 +194,7 @@ static void testDeEsser (double fs)
     {
         const double g = gainDb (sc.audio, out, latency, fs, seg.start + 0.015, seg.end - 0.015);
         char msg[160];
-        std::snprintf (msg, sizeof msg, "\"s\" %.2f-%.2f s: sus agudos bajan %.1f dB (esperado -6)", seg.start, seg.end, g);
+        std::snprintf (msg, sizeof msg, "\"s\" %.2f-%.2f s: baja entera %.1f dB (esperado -6)", seg.start, seg.end, g);
         check (g < -5.0 && g > -7.0, msg);
     }
     double worst = 0.0;
