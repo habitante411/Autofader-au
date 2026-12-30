@@ -4,6 +4,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "shared/MicTypes.h"
 #include "dsp/Adapt.h"
+#include "dsp/Pair.h"
 #include "shared/Lang.h"
 #include <bitset>
 
@@ -73,7 +74,7 @@ public:
 
     int  getSlot() const noexcept { return slot; }
     void switchSlot();
-    void copyToOtherSlot() { otherSlot = snapshot(); otherAdapted = adapted; otherRoomed = roomed; }
+    void copyToOtherSlot() { otherSlot = snapshot(); otherAdapted = adapted; otherRoomed = roomed; otherPaired = paired; }
     void undo(); void redo();
     bool canUndo() const noexcept { return historyPos > 0; }
     bool canRedo() const noexcept { return historyPos + 1 < (int) history.size(); }
@@ -107,6 +108,16 @@ public:
     // Restablecer: quita solo lo que puso Adaptar y no toca las demás bandas. Lo mismo con Hacer hueco.
     bool canResetAdvice() const { return anyPlaced (adapted); } int resetAdvice() { return removePlaced (adapted); }
     bool canResetRoom() const { return anyPlaced (roomed); } int resetRoom();
+    // Complementar: esta pista y la otra se reparten los medios. La otra mitad la pone el Matiz de la otra pista:
+    // si está a la vista se cambia a la vez; si no, se le deja preparada en un archivo y la ofrece al pulsar allí Complementar.
+    enum class PairState { waiting, copy, listening, ready };
+    matiz::PairData pair; bool pairOffered = false; juce::String pairFrom; // los datos vienen de la otra pista, y de cuál
+    PairState updatePair(); double pairProgress() const; // mide en cuanto ha oído bastante
+    void listenPair(); void setPairMate (MatizProcessor*); MatizProcessor* pairMate() const; // nullptr: la que llega por la cadena lateral
+    void setLead (int zone, matiz::Lead l) { pair.zone[(size_t) zone].lead = l; pairTouched = true; if (canResetPair()) applyPair(); }
+    void setPairAmount (int a) { pair.amount = a; if (canResetPair()) applyPair(); } // ya aplicado: se oye al momento
+    int  applyPair(); bool canResetPair() const { return anyPlaced (paired); } int resetPair();
+    bool checkPairOffer (bool take); bool pairPending() const; // ¿hay una mitad para esta pista? ¿la que dejó esta sigue sin recoger?
     int  fitThresholds(); // lleva los umbrales relativos a esta pista; cuántos, o -1 si aún no ha oído bastante
     static const mics::MicType* micPreset (int); juce::String getProgramGroup (int) const; juce::String getProgramTip (int) const;
     bool sidechainOn() const noexcept { return scBus.load(); }
@@ -145,7 +156,8 @@ private:
     std::atomic<int> livePhase { 0 }, liveRes { 1 };
     int currentProgram = 0, slot = 0, number = 0;
     // Qué bandas puso Adaptar y cuáles Hacer hueco, en este juego y en el otro
-    using Marks = std::bitset<matiz::kBands>; Marks adapted, otherAdapted, roomed, otherRoomed; bool roomReset = false;
+    using Marks = std::bitset<matiz::kBands>; Marks adapted, otherAdapted, roomed, otherRoomed, paired, otherPaired; bool roomReset = false;
+    juce::String uid { juce::Uuid().toString() }, mateId; bool pairTouched = false, mateChosen = false; std::vector<matiz::Band> pairAssumed; static juce::File pairFile(); void placePair(); void receivePair (const matiz::PairData&, const MatizProcessor&); const Spectrum* pairSource() const; MatizProcessor* findMate() const;
     bool isPlaced (const Marks&, int) const; bool anyPlaced (const Marks&) const; int removePlaced (const Marks&);
     Snapshot otherSlot; std::vector<Snapshot> history; int historyPos = -1;
     std::atomic<int> gestures { 0 }; std::atomic<bool> edited { false };

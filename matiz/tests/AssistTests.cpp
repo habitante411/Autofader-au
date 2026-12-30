@@ -1,6 +1,7 @@
 // Pruebas de dibujar/igualar y del buscador de enmascaramiento.
 // Uso: MatizAssistTests [voz.f32 mono 48 kHz]
 #include "dsp/Adapt.h"
+#include "dsp/Pair.h"
 #include "shared/MicTypes.h"
 #include <cstdio>
 #include <memory>
@@ -126,6 +127,19 @@ int main (int argc, char** argv)
         auto g2 = gt, v2 = voices.back().second; setRms (g2, -20); setRms (v2, -24); const auto sum = [] (const Unmasker& u, double lo, double hi) { double s = 0; for (auto& p : u.proposals) if (p.freq >= lo && p.freq < hi) s -= p.range; return s; };
         Unmasker plain, known; known.own = findInstrument ("acoustic"); known.star = findInstrument ("voice"); listen (plain, g2, v2); listen (known, g2, v2); check (known.getState() == Unmasker::State::ready && sum (known, 0, 900) <= sum (plain, 0, 900) + 0.01, "hacer hueco: guitarra y voz: cede menos en su cuerpo (dB)", sum (known, 0, 900) - sum (plain, 0, 900));
         check (sum (known, 1000, 5200) >= sum (plain, 1000, 5200) - 0.01, "   ...y no menos donde se entiende la voz", sum (known, 1000, 5200) - sum (plain, 1000, 5200));
+    }
+    { // Complementar: las dos se separan justo en lo pedido y ninguna cambia de carácter
+        using Curve = std::array<float, kGrid>; const auto make = [] (double tilt, double bumpHz, double bump, double level) { Curve c; for (int i = 0; i < kGrid; ++i) { const double hz = gridHz (i), o = std::log2 (hz / bumpHz); c[(size_t) i] = (float) (level - (hz < 90 ? 24 * std::log2 (90 / hz) : 0) - (hz > 6000 ? 18 * std::log2 (hz / 6000) : 0) + tilt * std::log2 (hz / 700) + bump * std::exp (-o * o)); } return c; };
+        const auto dist = [] (const Curve& c, const PairData& d, bool other) { Curve e = c; for (int z = 0; z < 2; ++z) if (const auto b = pairBand (d, z, other); b.on) for (int i = 0; i < kGrid; ++i) e[(size_t) i] += (float) Engine::bandDb (b, gridHz (i)); double w = 0, m = 0, s = 0; for (int i = 0; i < kGrid; ++i) { const double g = std::pow (10, c[(size_t) i] / 20), x = e[(size_t) i] - c[(size_t) i]; w += g; m += g * x; s += g * x * x; } return std::sqrt (s / w - m * m / (w * w)); };
+        const auto a = make (-4, 300, 3, -30), b = make (-4, 2500, 2, -18); double last = 0; const char* names[] = { "suave", "medio", "fuerte" };
+        for (int k = 0; k < 3; ++k)
+        {
+            PairData d; d.amount = k; measurePair (d, a, b, true); PairData o; o.amount = k; measurePair (o, b, a, true); double same = 0, most = 0; for (int z = 0; z < 2; ++z) { same = std::max ({ same, std::abs ((double) d.zone[(size_t) z].hz - o.zone[(size_t) z].hz), std::abs ((double) pairBand (d, z, true).gain - pairBand (o, z).gain), std::abs ((double) pairBand (d.mirrored(), z).gain - pairBand (d, z, true).gain) }); most = std::max ({ most, std::abs ((double) pairBand (d, z).gain), std::abs ((double) pairBand (d, z, true).gain) }); }
+            check (d.zone[0].lead == Lead::own && d.zone[1].lead == Lead::other && same < 1e-3, "complementar: cada una refuerza lo suyo y las dos mitades encajan", same); auto r = d; r.zone[0].lead = Lead::other; r.zone[1].lead = Lead::own; const double split = pairBand (r, 0, true).gain - pairBand (r, 0).gain, change = std::max (dist (a, r, false), dist (b, r, true));
+            char t[120]; std::snprintf (t, 120, "   %s: separación añadida en el centro (dB)", names[k]); check (split > last + 1 && split < 7, t, split); last = split; std::snprintf (t, 120, "   %s: cuánto cambia el timbre de cada pista, como mucho (dB)", names[k]); check (change < 1.6 && most < 4, t, change);
+        }
+        PairData far; measurePair (far, make (-7, 300, 0, -20), make (-1, 300, 0, -20), true); check (pairResult (far, 0).what == PairResult::What::already && pairResult (far, 1).what == PairResult::What::already, "   si ya se distinguen no toca nada", far.zone[0].have);
+        PairData thin; measurePair (thin, make (-14, 100, 0, -20), make (-3, 300, 0, -20), false); thin.zone[1].lead = Lead::own; check (pairResult (thin, 1).what == PairResult::What::thin, "   no sube donde la elegida no suena", thin.zone[1].have); check (pairResult (thin, 0).what == PairResult::What::off && pairDistance (a, a) < 0.01 && pairDistance (a, b) > 1, "   zona sin tocar; reconoce si son la misma pista", pairDistance (a, b));
     }
     std::printf ("%d fallos\n", failures); return failures ? 1 : 0;
 }

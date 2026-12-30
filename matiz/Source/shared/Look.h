@@ -60,7 +60,7 @@ inline std::map<juce::String, juce::Path>& icons()
         std::map<juce::String, juce::Path> m; const auto add = [&m] (const char* n, const char* d) { m[n] = juce::Drawable::parseSVGPath (d); };
         add ("undo", "M9 14 L4 9 L9 4 M4 9 H14 A6 6 0 0 1 14 21 H11"); add ("redo", "M15 14 L20 9 L15 4 M20 9 H10 A6 6 0 0 0 10 21 H13");
         add ("power", "M12 3 V12 M18.4 6.6 A9 9 0 1 1 5.6 6.6"); add ("left", "M15 18 L9 12 L15 6"); add ("right", "M9 18 L15 12 L9 6"); add ("down", "M6 9 L12 15 L18 9");
-        add ("wand", "M4 20 L15 9 M14 4 V7 M20 10 H17 M18.5 5.5 L17 7 M17 13 L18.5 14.5 M9 5 L10 6"); add ("room", "M3 12 H8 M16 12 H21 M8 12 L5.5 9.5 M8 12 L5.5 14.5 M16 12 L18.5 9.5 M16 12 L18.5 14.5 M12 4 V20");
+        add ("wand", "M4 20 L15 9 M14 4 V7 M20 10 H17 M18.5 5.5 L17 7 M17 13 L18.5 14.5 M9 5 L10 6"); add ("pair", "M3 7 C12 7 12 17 21 17 M3 17 C12 17 12 7 21 7"); add ("room", "M3 12 H8 M16 12 H21 M8 12 L5.5 9.5 M8 12 L5.5 14.5 M16 12 L18.5 9.5 M16 12 L18.5 14.5 M12 4 V20");
         add ("match", "M3 15 C6 15 6 8 9 8 S12 15 15 15 S18 8 21 8 M3 20 H21"); add ("pen", "M4 20 L5 15 L16 4 L20 8 L9 19 Z M14 6 L18 10");
         add ("ear", "M7 9 A5 5 0 0 1 17 9 C17 13 13 13 13 17 A3 3 0 0 1 8 19 M10 9 A2 2 0 0 1 14 9 C14 10 13 11 12 11"); add ("trash", "M4 7 H20 M9 7 V4 H15 V7 M6 7 L7 20 H17 L18 7");
         add ("globe", "M12 3 A9 9 0 1 0 12 21 A9 9 0 0 0 12 3 M3 12 H21 M12 3 C15 6 15 18 12 21 M12 3 C9 6 9 18 12 21"); add ("size", "M4 14 V20 H10 M20 10 V4 H14 M4 20 L10 14 M20 4 L14 10");
@@ -153,7 +153,7 @@ constexpr float buttonText = 12.0f;
 // Sitio que le queda al texto: para comprobar que cabe en todos los idiomas
 inline juce::Rectangle<int> textArea (const juce::Button& b)
 {
-    const auto& p = b.getProperties(); const auto kind = p["kind"].toString(); auto r = b.getLocalBounds(); if (kind == "helper") return r.withTrimmedLeft (54).withTrimmedRight (6);
+    const auto& p = b.getProperties(); const auto kind = p["kind"].toString(); auto r = b.getLocalBounds(); if (kind == "helper") return r.withTrimmedLeft (r.getWidth() < 150 ? 44 : 54).withTrimmedRight (r.getWidth() < 150 ? 4 : 6);
     r = r.reduced (r.getWidth() < 60 ? 5 : 8, 0); return p["icon"].toString().isEmpty() ? r : r.withTrimmedLeft (20);
 }
 
@@ -202,7 +202,7 @@ public:
         }
         if (kind == "helper")
         {
-            const auto tint = juce::Colour ((juce::uint32) (juce::int64) p["tint"]); const float s = 34.0f; const auto sq = juce::Rectangle<float> (s, s).withCentre ({ r.getX() + 12 + s / 2, r.getCentreY() });
+            const auto tint = juce::Colour ((juce::uint32) (juce::int64) p["tint"]); const bool narrow = r.getWidth() < 150; const float s = narrow ? 30.0f : 34.0f; const auto sq = juce::Rectangle<float> (s, s).withCentre ({ r.getX() + (narrow ? 8 : 12) + s / 2, r.getCentreY() });
             g.setGradientFill (juce::ColourGradient::vertical (tint.withMultipliedBrightness (1.0f), sq.getY(), tint.withMultipliedBrightness (0.80f), sq.getBottom())); g.fillRoundedRectangle (sq, 9.0f); drawIcon (g, ic, sq.reduced (7.0f), juce::Colour (0xff14161a), 2.0f);
             const auto a = textArea (b);
             const auto line = p["line"].toString(); auto lines = a.withSizeKeepingCentre (a.getWidth(), 34); g.setColour (t.text); g.setFont (font (13, true)); g.drawFittedText (b.getButtonText(), lines.removeFromTop (18), juce::Justification::centredLeft, 1, 0.75f); g.setColour (t.muted); g.setFont (font (10.5f)); g.drawFittedText (line, lines, juce::Justification::centredLeft, 1, 0.75f); return;

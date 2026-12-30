@@ -29,6 +29,7 @@ double parseHz (const juce::String& text)
 }
 
 //============================================================================== Registro de instancias
+static juce::String pairText (const PairData&); static PairData pairFromText (const juce::String&);
 namespace
 {
     juce::CriticalSection& registryLock() { static juce::CriticalSection l; return l; }
@@ -263,11 +264,11 @@ void MatizProcessor::writeBand (int b, const Band& x)
 
 int MatizProcessor::addBand (const Band& x)
 {
-    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f && getBand (b, fGain) == 0 && getBand (b, fRange) == 0) { adapted.reset ((size_t) b); roomed.reset ((size_t) b); writeBand (b, x); return b; }
-    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f) { adapted.reset ((size_t) b); roomed.reset ((size_t) b); writeBand (b, x); return b; } // una apagada
+    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f && getBand (b, fGain) == 0 && getBand (b, fRange) == 0) { adapted.reset ((size_t) b); roomed.reset ((size_t) b); paired.reset ((size_t) b); writeBand (b, x); return b; }
+    for (int b = 0; b < kBands; ++b) if (getBand (b, fOn) < 0.5f) { adapted.reset ((size_t) b); roomed.reset ((size_t) b); paired.reset ((size_t) b); writeBand (b, x); return b; } // una apagada
     return -1;
 }
-void MatizProcessor::clearBands() { adapted.reset(); roomed.reset(); const Band none; for (int b = 0; b < kBands; ++b) writeBand (b, none); }
+void MatizProcessor::clearBands() { adapted.reset(); roomed.reset(); paired.reset(); const Band none; for (int b = 0; b < kBands; ++b) writeBand (b, none); }
 
 juce::String MatizProcessor::bandsToText (const juce::Array<int>& list) const
 {
@@ -312,7 +313,7 @@ void MatizProcessor::remember()
 }
 void MatizProcessor::undo() { remember(); if (canUndo()) { applySnapshot (history[(size_t) --historyPos]); edited = false; } }
 void MatizProcessor::redo() { remember(); if (canRedo()) { applySnapshot (history[(size_t) ++historyPos]); edited = false; } }
-void MatizProcessor::switchSlot() { auto now = snapshot(); applySnapshot (otherSlot); otherSlot = std::move (now); std::swap (adapted, otherAdapted); std::swap (roomed, otherRoomed); slot = 1 - slot; }
+void MatizProcessor::switchSlot() { auto now = snapshot(); applySnapshot (otherSlot); otherSlot = std::move (now); std::swap (adapted, otherAdapted); std::swap (roomed, otherRoomed); std::swap (paired, otherPaired); slot = 1 - slot; }
 
 //============================================================================== Presets del usuario
 juce::File MatizProcessor::getUserPresetFolder()
@@ -497,6 +498,90 @@ int MatizProcessor::removePlaced (const Marks& m)
     return gone;
 }
 
+//============================================================================== Complementar
+static juce::String pairText (const PairData& d)
+{
+    juce::StringArray a; for (auto& z : d.zone) { a.add (juce::String ((int) z.lead)); a.add (juce::String (z.hz, 2)); a.add (juce::String (z.have, 3)); } a.add (juce::String (d.amount)); return a.joinIntoString (" ");
+}
+static PairData pairFromText (const juce::String& t)
+{
+    const auto a = juce::StringArray::fromTokens (t, " ", ""); PairData d; if (a.size() < 7) return d;
+    for (int z = 0; z < 2; ++z) d.zone[(size_t) z] = { (Lead) juce::jlimit (0, 2, a[z * 3].getIntValue()), juce::jlimit (100.0f, 6000.0f, a[z * 3 + 1].getFloatValue()), juce::jlimit (-90.0f, 90.0f, a[z * 3 + 2].getFloatValue()) };
+    d.amount = juce::jlimit (0, 2, a[6].getIntValue()); return d;
+}
+juce::File MatizProcessor::pairFile() { return prefs::folder().getChildFile ("complementar.xml"); }
+MatizProcessor* MatizProcessor::pairMate() const { if (mateId.isNotEmpty()) for (auto* o : others (this)) if (o->uid == mateId) return o; return nullptr; }
+
+MatizProcessor* MatizProcessor::findMate() const // la instancia cuya salida es lo que llega por la cadena lateral, solo si no hay duda
+{
+    if (! scBus.load() || side.seconds < 2) return nullptr; const auto s = average (side); MatizProcessor* best = nullptr; double d1 = 99, d2 = 99;
+    for (auto* o : others (this)) if (o->post.seconds >= 2) { const double d = pairDistance (average (o->post), s); if (d < d1) { d2 = d1; d1 = d; best = o; } else d2 = juce::jmin (d2, d); }
+    return d1 < 2.5 && d2 > d1 + 1 ? best : nullptr;
+}
+const Spectrum* MatizProcessor::pairSource() const { if (scBus.load() && ! mateChosen) return &side; if (auto* m = pairMate()) return &m->post; return nullptr; }
+double MatizProcessor::pairProgress() const { const auto* o = pairSource(); return o == nullptr ? 0 : juce::jmin (1.0, juce::jmin (input.seconds, o->seconds) / 5.0); }
+
+void MatizProcessor::listenPair()
+{
+    // Si la otra mitad ya se recogió, lo que llegue por la cadena lateral la lleva puesta: se descuenta al medir
+    if (pairMate() == nullptr && canResetPair() && pair.valid() && ! pairPending()) { pairAssumed.clear(); for (int z = 0; z < 2; ++z) pairAssumed.push_back (pairBand (pair, z, true)); }
+    const int amount = pair.amount; if (pairOffered) pairFile().deleteFile(); pairOffered = pairTouched = false; pair = {}; pair.amount = amount; frozen = false;
+    for (auto* s : { &input, &side }) { s->power.fill (0); s->seconds = 0; } if (scBus.load() && ! mateChosen) mateId.clear(); // puede que ahora llegue otra pista
+    else if (auto* m = pairMate()) { m->post.power.fill (0); m->post.seconds = 0; }
+}
+
+void MatizProcessor::setPairMate (MatizProcessor* m) { mateChosen = m != nullptr; mateId = m != nullptr ? m->uid : juce::String(); pairAssumed.clear(); }
+
+MatizProcessor::PairState MatizProcessor::updatePair()
+{
+    if (pair.valid()) return PairState::ready;
+    const auto* o = pairSource(); if (o == nullptr || (o->seconds <= 0 && input.seconds >= 3)) return PairState::waiting;
+    if (scBus.load() && ! mateChosen && ! unmaskDone && unmasker.getState() == Unmasker::State::copy) return PairState::copy;
+    if (pairProgress() < 1) return PairState::listening;
+    const auto raw = average (input); auto mine = raw, his = average (*o); if (pairDistance (raw, his) < 0.35) return PairState::copy;
+    if (pairMate() == nullptr) if (auto* m = findMate()) mateId = m->uid;
+    // Cuenta la EQ fija que ya hay, menos lo que puso Complementar, que se vuelve a calcular entero
+    const auto add = [] (std::array<float, kGrid>& c, const Band& b, float k) { if (b.on && b.place == Place::stereo) for (int i = 0; i < kGrid; ++i) c[(size_t) i] += k * (float) Engine::bandDb (b, gridHz (i)); };
+    for (int b = 0; b < kBands; ++b) if (! isPlaced (paired, b)) add (mine, readBand (b), 1);
+    if (auto* m = pairMate()) { for (int b = 0; b < kBands; ++b) if (m->isPlaced (m->paired, b)) add (his, m->readBand (b), -1); } else for (auto& b : pairAssumed) add (his, b, -1);
+    measurePair (pair, mine, his, ! pairTouched); return PairState::ready;
+}
+
+void MatizProcessor::placePair()
+{
+    // Se escribe encima de lo que ya hubiera puesto, para que al cambiar la cantidad la curva no dé saltos
+    std::vector<int> had; for (int b = 0; b < kBands; ++b) if (isPlaced (paired, b)) had.push_back (b);
+    size_t used = 0; for (int z = 0; z < 2; ++z) if (const auto b = pairBand (pair, z); b.on) { if (used < had.size()) writeBand (had[used++], b); else if (const int k = addBand (b); k >= 0) paired.set ((size_t) k); }
+    for (; used < had.size(); ++used) writeBand (had[used], Band());
+}
+void MatizProcessor::receivePair (const PairData& d, const MatizProcessor& from) { pair = d; pairOffered = false; pairTouched = true; mateId = from.uid; placePair(); }
+
+int MatizProcessor::applyPair()
+{
+    if (! pair.valid()) return 0; placePair();
+    if (pairOffered) { pairOffered = false; pairFile().deleteFile(); } // la otra pista ya tiene su mitad
+    else if (auto* m = pairMate()) m->receivePair (pair.mirrored(), *this);
+    else
+    {
+        juce::XmlElement x ("Complementar"); x.setAttribute ("id", uid); x.setAttribute ("name", displayName()); x.setAttribute ("time", juce::String (juce::Time::currentTimeMillis())); x.setAttribute ("pair", pairText (pair.mirrored()));
+        if (prefs::folder().createDirectory().wasOk()) x.writeTo (pairFile());
+    }
+    int n = 0; for (int b = 0; b < kBands; ++b) n += isPlaced (paired, b); return n;
+}
+
+bool MatizProcessor::pairPending() const { const auto x = juce::parseXML (pairFile()); return x != nullptr && x->getStringAttribute ("id") == uid; }
+bool MatizProcessor::checkPairOffer (bool take)
+{
+    const auto x = juce::parseXML (pairFile()); if (x == nullptr || ! x->hasTagName ("Complementar") || x->getStringAttribute ("id") == uid) return false;
+    const auto age = juce::Time::currentTimeMillis() - x->getStringAttribute ("time").getLargeIntValue(); const auto d = pairFromText (x->getStringAttribute ("pair")); if (! d.valid() || age < 0 || age > 30 * 60 * 1000) return false;
+    if (take) { pair = d; pairOffered = pairTouched = true; pairFrom = x->getStringAttribute ("name"); mateId = x->getStringAttribute ("id"); }
+    return true;
+}
+int MatizProcessor::resetPair()
+{
+    int n = removePlaced (paired); if (auto* m = pairMate(); m != nullptr && m->mateId == uid) n += m->removePlaced (m->paired); if (pairPending()) pairFile().deleteFile(); return n;
+}
+
 int MatizProcessor::fitThresholds()
 {
     int done = 0;
@@ -516,6 +601,7 @@ void MatizProcessor::getStateInformation (juce::MemoryBlock& dest)
     {
         xml->setAttribute ("slot", slot); xml->setAttribute ("viewW", viewW); xml->setAttribute ("viewH", viewH); xml->setAttribute ("viewSet", viewSet); xml->setAttribute ("kind", unmasker.own != nullptr ? unmasker.own->code : ""); xml->setAttribute ("star", unmasker.star != nullptr ? unmasker.star->code : ""); xml->setAttribute ("adapted", juce::String (adapted.to_string())); xml->setAttribute ("otherAdapted", juce::String (otherAdapted.to_string())); if (micIndex >= 0) { const auto& m = mics::all()[(size_t) micIndex]; xml->setAttribute ("micType", juce::String::fromUTF8 (m.type)); xml->setAttribute ("micPattern", juce::String::fromUTF8 (m.pattern)); }
         xml->setAttribute ("roomed", juce::String (roomed.to_string())); xml->setAttribute ("otherRoomed", juce::String (otherRoomed.to_string())); xml->setAttribute ("unmaskDone", unmaskDone);
+        xml->setAttribute ("paired", juce::String (paired.to_string())); xml->setAttribute ("otherPaired", juce::String (otherPaired.to_string())); xml->setAttribute ("pairId", uid); if (mateId.isNotEmpty()) xml->setAttribute ("pairMate", mateId); if (pair.valid() && ! pairOffered) xml->setAttribute ("pair", pairText (pair) + (pairTouched ? " 1" : " 0"));
         auto* o = xml->createNewChildElement ("OtroAB"); for (size_t i = 0; i < soundParams.size(); ++i) o->setAttribute (soundParams[i]->paramID, (double) otherSlot[i]);
         auto* v = xml->createNewChildElement ("Vista"); viewOptions.copyToXmlAttributes (*v);
         copyXmlToBinary (*xml, dest);
@@ -526,12 +612,13 @@ void MatizProcessor::setStateInformation (const void* data, int size)
 {
     auto xml = getXmlFromBinary (data, size); if (xml == nullptr || ! xml->hasTagName (state.state.getType())) return;
     slot = juce::jlimit (0, 1, xml->getIntAttribute ("slot")); viewW = xml->getIntAttribute ("viewW"); viewH = xml->getIntAttribute ("viewH"); viewSet = xml->getBoolAttribute ("viewSet", viewW > 0 && viewW != 1240);  // hasta la 1.1, 1240 era el tamaño de fábrica: esos proyectos se abren con el nuevo
-    const auto bits = [&] (const char* k) { const auto s = xml->getStringAttribute (k); return s.length() == kBands && s.containsOnly ("01") ? std::bitset<kBands> (s.toStdString()) : std::bitset<kBands>(); }; adapted = bits ("adapted"); setKind (false, findInstrument (xml->getStringAttribute ("kind").toRawUTF8())); setKind (true, findInstrument (xml->getStringAttribute ("star").toRawUTF8())); otherAdapted = bits ("otherAdapted"); roomed = bits ("roomed"); otherRoomed = bits ("otherRoomed"); roomReset = false;
+    const auto bits = [&] (const char* k) { const auto s = xml->getStringAttribute (k); return s.length() == kBands && s.containsOnly ("01") ? std::bitset<kBands> (s.toStdString()) : std::bitset<kBands>(); }; adapted = bits ("adapted"); setKind (false, findInstrument (xml->getStringAttribute ("kind").toRawUTF8())); setKind (true, findInstrument (xml->getStringAttribute ("star").toRawUTF8())); otherAdapted = bits ("otherAdapted"); roomed = bits ("roomed"); otherRoomed = bits ("otherRoomed"); roomReset = false; paired = bits ("paired"); otherPaired = bits ("otherPaired"); mateId = xml->getStringAttribute ("pairMate"); pairOffered = false; pair = pairFromText (xml->getStringAttribute ("pair")); pairTouched = xml->getStringAttribute ("pair").endsWith (" 1");
+    { const auto id = xml->getStringAttribute ("pairId"); bool used = id.isEmpty(); for (auto* o : others (this)) used |= o->uid == id; if (! used) uid = id; } // una pista duplicada no comparte identidad
     setMic (mics::find (xml->getStringAttribute ("micType").toStdString(), xml->getStringAttribute ("micPattern").toStdString()));
     unmaskDone = xml->getBoolAttribute ("unmaskDone");
     if (auto* o = xml->getChildByName ("OtroAB")) { for (size_t i = 0; i < soundParams.size(); ++i) otherSlot[i] = (float) o->getDoubleAttribute (soundParams[i]->paramID, otherSlot[i]); xml->removeChildElement (o, true); }
     if (auto* v = xml->getChildByName ("Vista")) { viewOptions.setFromXmlAttributes (*v); xml->removeChildElement (v, true); }
-    for (auto* a : { "slot", "viewW", "viewH", "viewSet", "kind", "star", "adapted", "otherAdapted", "micType", "micPattern", "roomed", "otherRoomed", "unmaskDone" }) xml->removeAttribute (a);
+    for (auto* a : { "slot", "viewW", "viewH", "viewSet", "kind", "star", "adapted", "otherAdapted", "micType", "micPattern", "roomed", "otherRoomed", "unmaskDone", "paired", "otherPaired", "pairId", "pairMate", "pair" }) xml->removeAttribute (a);
     state.replaceState (juce::ValueTree::fromXml (*xml));
     updateLatency(); history = { snapshot() }; historyPos = 0; edited = false;
 }
