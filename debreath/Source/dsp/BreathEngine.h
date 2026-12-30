@@ -137,7 +137,7 @@ public:
         for (int lag = 0; lag < frameSize; ++lag)
             windowAcInv[(size_t) lag] = windowAc[(size_t) lag] > 1.0e-9f ? windowAc[0] / windowAc[(size_t) lag] : 0.0f;
 
-        essRampSamples = 0.004 * fs;
+        essRampSamples = 0.003 * fs;
         sibRing.assign (ringSize, 0.0f);
 
         // T, K, CH: paso alto de fase lineal más bajo (~1,5 kHz) y detector rápido
@@ -164,10 +164,11 @@ public:
         tkRing.assign ((size_t) channels * (size_t) tkDelay, 0.0f);
         msSamples = std::max (1, (int) std::round (fs * 0.001));
         tkMarks.assign (tkMarkSize, 0);
+        hfDom.assign (tkMarkSize, 0);
         tkEnvCoef = (float) std::exp (-1.0 / (0.002 * fs));
         setBiquad (detHp, 1500.0, true);
         setBiquad (detLp, 1200.0, false);
-        minEssHops = (int) std::ceil (0.040 * fs / hop);
+        minEssHops = (int) std::ceil (0.030 * fs / hop);
 
         analysisRing.assign ((size_t) frameSize, 0.0f);
         delayRing.assign ((size_t) channels * (size_t) delaySamples, 0.0f);
@@ -202,7 +203,7 @@ public:
         std::fill (delayRing.begin(), delayRing.end(), 0.0f);
         std::fill (sibRing.begin(), sibRing.end(), 0.0f);
         resetTk();
-        essMask = 0.0f; essSmooth = 0.0f; essCacheHop = -1; essCacheDone = -1; sibRunHops = 0; sibActive = false;
+        essMask = 0.0f; essSmooth = 0.0f; essCacheHop = -1; essCacheDone = -1; essEdgeFirst = essEdgeLast = essEdgeDone = -1; sibRunHops = 0; sibActive = false;
         breathEnable = settings.breathsOn ? 1.0f : 0.0f; essEnable = settings.essOn ? 1.0f : 0.0f;
         std::fill (breathRing.begin(), breathRing.end(), (unsigned char) 0);
         std::fill (voicedRing.begin(), voicedRing.end(), (unsigned char) 0);
@@ -332,8 +333,10 @@ public:
             tkEnable = tk ? std::min (1.0f, tkEnable + enStep) : std::max (0.0f, tkEnable - enStep);
             const float essRaw = (essEnable > 0.0f || tkEnable > 0.0f) ? essMaskFor (playIndex) : 0.0f;
             const float essTarget = essRaw * essEnable;
-            // Una "s" es cosa del botón Eses: el de t/k/ch no la toca.
-            tkMask = tkEnable > 0.0f ? tkMaskFor (playIndex) * tkEnable * (1.0f - essRaw) * (1.0f - breathRaw) : 0.0f;
+            // Una "s" larga es cosa del botón Eses: el de t/k/ch no la toca. Una corta (30-40 ms,
+            // a menudo una ch o una t con aire) la baja Eses si está activo y si no, T·K·CH.
+            const float essOwn = std::max (essRaw * essEnable, essRunLong ? essRaw : 0.0f);
+            tkMask = tkEnable > 0.0f ? tkMaskFor (playIndex) * tkEnable * (1.0f - essOwn) * (1.0f - breathRaw) : 0.0f;
             essMask = essTarget;
 
             // 3. Línea de retardo y ganancia.
@@ -527,10 +530,13 @@ private:
             essCacheDone = hopsDone;
             essIn = sibAt (h) > 0.5f;
             long long seed = h;
-            if (! essIn && ! voicedAt (h))
-                for (int k = 1; k <= 2 && ! essIn; ++k)
-                    if (sibAt (h - k) > 0.5f && (sibAt (h + 1) > 0.5f || sibAt (h + 2) > 0.5f || sibAt (h + 3 - k) > 0.5f))
-                    { essIn = true; seed = h - k; }
+            // Fuera de la ese: si hay una a pocos saltos (huecos, o el borde afinado y la
+            // rampa que caen fuera de sus tramas), se toma esa.
+            for (int k = 1; k <= 4 && ! essIn; ++k)
+            {
+                if (sibAt (h - k) > 0.5f) { essIn = true; seed = h - k; }
+                else if (sibAt (h + k) > 0.5f) { essIn = true; seed = h + k; }
+            }
             if (essIn)
             {
                 essFirst = seed; essLast = seed;
@@ -555,9 +561,29 @@ private:
             }
         }
         if (! essIn) return 0.0f;
-        const double start = (double) (hopCentre (essFirst) - hop / 2);
-        const double end = (double) (hopCentre (essLast) + hop / 2);
-        const double x = std::clamp (std::min ((double) index - start, end - (double) index) / essRampSamples, 0.0, 1.0);
+        if (essFirst != essEdgeFirst || essLast != essEdgeLast || hopsDone != essEdgeDone)
+        {
+            // Las tramas son de 21 ms: el borde se afina al milisegundo con el detector
+            // rápido, avanzando hacia fuera (hasta 16 ms) mientras los agudos dominen y
+            // hacia dentro mientras no lo hagan. La rampa (3 ms) queda FUERA del borde
+            // afinado, así la ese suena atenuada desde su primer milisegundo.
+            essEdgeFirst = essFirst; essEdgeLast = essLast; essEdgeDone = hopsDone;
+            essRunLong = (essLast - essFirst + 1) * hop >= 0.040 * fs;
+            auto dom = [this] (long long m) { return m >= 0 && m < tkMs && tkMs - m < tkMarkSize - 1 && hfDom[(size_t) (m % tkMarkSize)] != 0; };
+            long long a = (hopCentre (essFirst) - hop / 2) / msSamples;
+            long long b = (hopCentre (essLast) + hop / 2) / msSamples;
+            int k = 0;
+            while (k < 16 && dom (a - 1)) { --a; ++k; }
+            k = 0;
+            while (k < 8 && a < b && ! dom (a)) { ++a; ++k; }
+            k = 0;
+            while (k < 16 && dom (b)) { ++b; ++k; }
+            k = 0;
+            while (k < 8 && b > a && ! dom (b - 1)) { --b; ++k; }
+            essStart = (double) ((a - 2) * msSamples); // las envolventes llegan ~2 ms tarde
+            essEnd = (double) (b * msSamples);
+        }
+        const double x = std::clamp (std::min ((double) index - (essStart - essRampSamples), (essEnd + essRampSamples) - (double) index) / essRampSamples, 0.0, 1.0);
         return (float) (0.5 - 0.5 * std::cos (3.14159265358979 * x));
     }
 
@@ -579,6 +605,7 @@ private:
         std::fill (tkHist.begin(), tkHist.end(), 0.0f);
         std::fill (tkRing.begin(), tkRing.end(), 0.0f);
         std::fill (tkMarks.begin(), tkMarks.end(), (unsigned char) 0);
+        std::fill (hfDom.begin(), hfDom.end(), (unsigned char) 0);
         for (auto& v : hfHistDb) v = -120.0f;
         tkPos = tkRPos = 0; tkMs = 0; tkMsCount = 0; hfEnv = lfEnv = 0.0f; tkBurst = 0; tkMask = 0.0f;
         tkEnable = settings.tkOn ? 1.0f : 0.0f; tkWasOn = settings.tkOn;
@@ -601,6 +628,8 @@ private:
         float prevMin = 0.0f;
         for (int k = 4; k < hfHistSize; ++k) prevMin = std::min (prevMin, hfHistDb[(size_t) ((ms - k) % hfHistSize + hfHistSize) % hfHistSize]);
         hfHistDb[(size_t) (ms % hfHistSize)] = hDb;
+        // Para afinar los bordes de las eses al milisegundo: ¿dominan los agudos?
+        hfDom[(size_t) (ms % tkMarkSize)] = (hDb > lDb && hDb > floorDb + 6.0f) ? 1 : 0;
 
         const float ts = std::clamp (settings.tkSensitivity, 0.0f, 100.0f) / 100.0f;
         const float riseDb = 18.0f - 12.0f * ts;   // 50 % -> 12 dB de subida
@@ -919,7 +948,7 @@ private:
             if ((f.voiced && f.sibilanceDb < thr + 6.0f) || f.levelDb < floorDb + 8.0f || f.levelDb < voiceLevelDb - 45.0f || f.levelDb < -75.0f) v = 0.0f;
             sibActive = v > 0.0f;
             sibRing[(size_t) (h % ringSize)] = v;
-            // Una "t", "k" o "ch" da agudos de 5-35 ms: solo cuenta una "s" de 40 ms o más.
+            // Una "t", "k" o "ch" da agudos de 5-35 ms: solo cuenta una "s" de 30 ms o más.
             if (v > 0.0f) ++sibRunHops;
             else
             {
@@ -1054,7 +1083,9 @@ private:
     float essMask = 0.0f, essSmooth = 0.0f;
     double essRampSamples = 192.0;
     bool essIn = false, sibActive = false;
-    long long essFirst = 0, essLast = 0;
+    long long essFirst = 0, essLast = 0, essEdgeFirst = -1, essEdgeLast = -1, essEdgeDone = -1;
+    double essStart = 0.0, essEnd = 0.0;
+    bool essRunLong = false;
     long long essCacheHop = -1, essCacheDone = -1;
     int sibRunHops = 0, minEssHops = 8;
     float breathEnable = 1.0f, essEnable = 0.0f;
@@ -1062,7 +1093,7 @@ private:
     std::vector<float> tkFir, tkHist, tkRing;
     int tkLen = 241, tkHalf = 120, tkPos = 0, tkDelay = 1, tkRPos = 0, msSamples = 48, tkMsCount = 0, tkBurst = 0;
     static constexpr int tkMarkSize = 1024, hfHistSize = 32, tkMaxMs = 130;
-    std::vector<unsigned char> tkMarks;
+    std::vector<unsigned char> tkMarks, hfDom;
     float hfHistDb[hfHistSize] {};
     long long tkMs = 0;
     float hfEnv = 0.0f, lfEnv = 0.0f, tkEnvCoef = 0.9f, tkPeakDb = -120.0f, tkMask = 0.0f, tkEnable = 0.0f;

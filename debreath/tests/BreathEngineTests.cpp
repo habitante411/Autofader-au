@@ -196,6 +196,13 @@ static void testDeEsser (double fs)
         char msg[160];
         std::snprintf (msg, sizeof msg, "\"s\" %.2f-%.2f s: baja entera %.1f dB (esperado -6)", seg.start, seg.end, g);
         check (g < -5.0 && g > -7.0, msg);
+        // Desde su primer milisegundo, sin "tic" a volumen completo.
+        const double g0 = gainDb (sc.audio, out, latency, fs, seg.start, seg.start + 0.002);
+        std::snprintf (msg, sizeof msg, "\"s\" %.2f s: primeros 2 ms a %.1f dB (esperado -6 +-0,5)", seg.start, g0);
+        check (g0 < -5.5 && g0 > -6.5, msg);
+        const double gv = gainDb (sc.audio, out, latency, fs, seg.start - 0.040, seg.start - 0.006);
+        std::snprintf (msg, sizeof msg, "La vocal antes de la \"s\" no se toca (%.2f dB)", gv);
+        check (gv > -0.1, msg);
     }
     double worst = 0.0;
     for (const auto& seg : sc.voice)
