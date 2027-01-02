@@ -267,7 +267,7 @@ void CrestaProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     auto xml = state.copyState().createXml(); if (xml == nullptr) return;
     const juce::ScopedLock l (dataLock);
-    xml->setAttribute ("ventana", editorWidth);
+    xml->setAttribute ("anchoVentana", editorWidth);
     if (! envelope.empty())
     {
         auto* a = xml->createNewChildElement ("Analisis");
@@ -302,7 +302,7 @@ void CrestaProcessor::setStateInformation (const void* data, int size)
         }
         xml->removeChildElement (a, true);
     }
-    editorWidth = xml->getIntAttribute ("ventana"); xml->removeAttribute ("ventana");
+    editorWidth = xml->getIntAttribute ("anchoVentana"); xml->removeAttribute ("anchoVentana"); xml->removeAttribute ("ventana"); // «ventana»: hasta la 1.1 guardaba siempre el mínimo
     state.replaceState (juce::ValueTree::fromXml (*xml));
     { const juce::ScopedLock l (dataLock); envelope = std::move (env); edits = std::move (list); history.clear(); packed = text; placed = inPlace; }
     rebuild (false);   // listo antes del primer bloque: también en un bounce recién abierto

@@ -93,6 +93,15 @@ int main (int argc, char** argv)
         const auto later = moved (lead + 48 * 1700); for (double at : { 4.0, 7.0 }) listen (later, at, 5.0); CHECK (std::abs ((int) f->getEnvelope().startMs - 4045) <= 3 && ! f->audioChanged(), "región movida: %d", (int) f->getEnvelope().startMs);
         CHECK (! f->openFile (juce::File ("/no/existe.wav")) && f->problem.isNotEmpty() && f->getAnalysis().valid, "archivo que no existe"); wav.deleteFile();
     }
+    // La ventana se abre al 100 %, también en proyectos de la 1.0 y la 1.1, y recuerda el tamaño elegido.
+    if (winsize::fits (1200, 740) >= 150)
+    {
+        CrestaProcessor w; w.setPlayConfigDetails (2, 2, fs, 512); const auto width = [&] { std::unique_ptr<juce::AudioProcessorEditor> ed (w.createEditor()); return ed->getWidth(); };
+        CHECK (width() == 1200, "se abre a %d", width());
+        juce::MemoryBlock s; w.getStateInformation (s); auto xml = juce::AudioProcessor::getXmlFromBinary (s.getData(), (int) s.getSize()); xml->removeAttribute ("anchoVentana"); xml->setAttribute ("ventana", 600); juce::AudioProcessor::copyXmlToBinary (*xml, s); w.setStateInformation (s.getData(), (int) s.getSize()); CHECK (width() == 1200, "proyecto de la 1.1 se abre a %d", width());
+        { std::unique_ptr<juce::AudioProcessorEditor> ed (w.createEditor()); ed->setSize (1500, 925); } w.getStateInformation (s); w.setStateInformation (s.getData(), (int) s.getSize()); CHECK (width() == 1500, "no recuerda el tamaño: %d", width());
+    }
+    else std::printf ("Pantalla pequeña: sin probar el tamaño de la ventana\n");
     q->setStateInformation ("basura", 6);
     std::printf (failures ? "%d fallos\n" : "Todo correcto\n", failures); return failures != 0;
 }

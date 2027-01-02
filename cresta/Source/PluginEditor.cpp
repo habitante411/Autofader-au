@@ -281,8 +281,9 @@ CrestaEditor::CrestaEditor (CrestaProcessor& p)
     proc.addChangeListener (this); content.setSize (designW, designH); layoutContent();
     { const auto& e = proc.getEnvelope(); wave.setVisible ((double) e.startMs, 8000); }
     refresh();
+    const int saved = proc.editorWidth;   // antes de tocar los límites, que ya cambian el tamaño
     setResizable (true, true); getConstrainer()->setFixedAspectRatio ((double) designW / designH); setResizeLimits (designW / 2, designH / 2, designW * 2, designH * 2);
-    const auto s = winsize::initial (designW, designH, proc.editorWidth, "Cresta"); setSize (s.x, s.y); startTimerHz (30);
+    const auto s = winsize::initial (designW, designH, saved, "Cresta"); setSize (s.x, s.y); startTimerHz (30);
 }
 CrestaEditor::~CrestaEditor() { stopTimer(); proc.removeChangeListener (this); setLookAndFeel (nullptr); }
 

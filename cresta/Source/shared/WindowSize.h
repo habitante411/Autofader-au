@@ -5,7 +5,7 @@
 // Tamaño de la ventana en tanto por ciento del dibujo original. Cada plugin guarda el suyo con su clave.
 namespace winsize
 {
-constexpr int lowest = 50, highest = 200, normal = 125;
+constexpr int lowest = 50, highest = 200, normal = 100;
 constexpr int steps[] = { 50, 75, 100, 125, 150, 175, 200 };
 
 // Lo que cabe en la pantalla donde está la ventana (o en la principal), dejando sitio a la barra del plugin en Logic.
