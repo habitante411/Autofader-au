@@ -40,7 +40,7 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI gui; prefs::folder() = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("cresta-pruebas");
     const double fs = 48000; juce::AudioBuffer<float> take (2, (int) (fs * 12)); take.clear();
     if (argc > 2) { juce::AudioFormatManager fm; fm.registerBasicFormats(); std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (juce::File (argv[1]))); if (r != nullptr) { take.setSize (2, (int) r->lengthInSamples); r->read (&take, 0, take.getNumSamples(), 0, true, true); } }
-    else for (int k = 0; k < 22; ++k) { const double db = k == 8 ? -7 : k == 15 ? -11 : -19 - (k % 3); for (int i = 0; i < (int) (0.3 * fs); ++i) { const double t = i / fs; const float v = (float) (std::pow (10, db / 20) * std::min ({ 1.0, t / 0.02, (0.3 - t) / 0.08 }) * std::sin (6.2831853 * (200 + 11 * k) * t)); for (int c = 0; c < 2; ++c) take.setSample (c, (int) ((0.5 + k * 0.5) * fs) + i, v); } }
+    else for (int k = 0, wob = 0; k < 22; ++k, wob = (wob * 7 + 3) % 11) { const double db = k == 8 ? -7 : k == 15 ? -11 : -19 - (k % 3); for (int i = 0; i < (int) (0.3 * fs); ++i) { const double t = i / fs; const float v = (float) (std::pow (10, db / 20) * std::min ({ 1.0, t / 0.02, (0.3 - t) / 0.08 }) * std::sin (6.2831853 * (200 + 11 * k) * t)); for (int c = 0; c < 2; ++c) take.setSample (c, (int) ((0.5 + k * 0.5 + wob * 0.017) * fs) + i, v); } }
 
     Head head; auto p = std::make_unique<CrestaProcessor>(); p->setPlayHead (&head); p->setPlayConfigDetails (2, 2, fs, 512); p->prepareToPlay (fs, 512);
     CHECK (p->getLatencySamples() == 12000, "latencia %d", p->getLatencySamples());
@@ -75,6 +75,24 @@ int main (int argc, char** argv)
     auto q = std::make_unique<CrestaProcessor>(); q->setPlayHead (&head); q->setStateInformation (mb.getData(), (int) mb.getSize()); q->setPlayConfigDetails (2, 2, fs, 1024); q->prepareToPlay (fs, 1024); q->setNonRealtime (true);
     CHECK (q->getAnalysis().peaks.size() == p->getAnalysis().peaks.size(), "picos al reabrir"); const auto d = difference (run (*q, head, take, 1024), before); CHECK (d < 1e-5f, "bounce distinto: %g", d);
     { std::unique_ptr<juce::AudioProcessorEditor> ed (q->createEditor()); CHECK (ed->getWidth() > 0, "ventana"); }
+    // Desde el archivo: picos al momento, se coloca al reproducir, se guarda colocado y sigue a la región si se mueve.
+    {
+        auto wav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("cresta-toma.wav"); wav.deleteFile();
+        { auto s = std::make_unique<juce::FileOutputStream> (wav); std::unique_ptr<juce::AudioFormatWriter> w (juce::WavAudioFormat().createWriterFor (s.get(), fs, 2, 24, {}, 0)); s.release(); w->writeFromAudioSampleBuffer (take, 0, take.getNumSamples()); }
+        const auto moved = [&] (int lead) { juce::AudioBuffer<float> b (2, take.getNumSamples() + lead); b.clear(); for (int c = 0; c < 2; ++c) b.copyFrom (c, lead, take, c, 0, take.getNumSamples()); return b; };
+        auto f = std::make_unique<CrestaProcessor>(); f->setPlayHead (&head); f->setPlayConfigDetails (2, 2, fs, 512); f->prepareToPlay (fs, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (f->createEditor()); auto* target = dynamic_cast<juce::FileDragAndDropTarget*> (ed.get()); CHECK (target != nullptr && target->isInterestedInFileDrag ({ wav.getFullPathName() }) && ! target->isInterestedInFileDrag ({ "/a.txt" }), "arrastrar");
+        const auto t0 = juce::Time::getMillisecondCounterHiRes(); target->filesDropped ({ wav.getFullPathName() }, 0, 0); std::printf ("Analizar %.0f s de archivo: %.0f ms\n", take.getNumSamples() / fs, juce::Time::getMillisecondCounterHiRes() - t0);
+        CHECK (f->getAnalysis().peaks.size() == found && ! f->isPlaced(), "picos del archivo: %d", (int) f->getAnalysis().peaks.size()); if (argc > 2) save (*ed, juce::String (argv[2]).replace (".png", "-archivo.png"));
+        const int lead = 48 * 2345 + 20; const auto track = moved (lead); CHECK (difference (run (*f, head, track), track) == 0, "sin colocar debe pasar intacto");
+        // Como en Logic: el temporizador trabaja mientras suena.
+        const auto listen = [&] (const juce::AudioBuffer<float>& in, double from, double secs) { juce::AudioBuffer<float> b (2, 512); juce::MidiBuffer m; head.pos = (std::int64_t) (from * fs); head.playing = true; for (int k = 0; k < (int) (secs * fs / 512); ++k) { b.clear(); const int n = juce::jmin (512, in.getNumSamples() - (int) head.pos); if (n > 0) for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, in, c, (int) head.pos, n); f->processBlock (b, m); head.pos += 512; } for (int k = 0; k < 16; ++k) f->tick(); };
+        listen (track, 2.0, 5.0); CHECK (f->isPlaced() && std::abs ((int) f->getEnvelope().startMs - 2345) <= 3, "colocado en %d", (int) f->getEnvelope().startMs);
+        const auto out = run (*f, head, track); float top = 0, was = 0; for (int i = 0; i < out.getNumSamples(); ++i) { top = juce::jmax (top, std::abs (out.getSample (0, i))); was = juce::jmax (was, std::abs (track.getSample (0, i))); } CHECK (top < was * 0.85f && ! f->audioChanged(), "no baja los picos del archivo: %.3f de %.3f", top, was);
+        juce::MemoryBlock s; f->getStateInformation (s); CrestaProcessor g; g.setPlayHead (&head); g.setStateInformation (s.getData(), (int) s.getSize()); g.setPlayConfigDetails (2, 2, fs, 512); g.prepareToPlay (fs, 512); g.setNonRealtime (true); CHECK (difference (run (g, head, track), out) < 1e-5f, "bounce del archivo");
+        const auto later = moved (lead + 48 * 1700); for (double at : { 4.0, 7.0 }) listen (later, at, 5.0); CHECK (std::abs ((int) f->getEnvelope().startMs - 4045) <= 3 && ! f->audioChanged(), "región movida: %d", (int) f->getEnvelope().startMs);
+        CHECK (! f->openFile (juce::File ("/no/existe.wav")) && f->problem.isNotEmpty() && f->getAnalysis().valid, "archivo que no existe"); wav.deleteFile();
+    }
     q->setStateInformation ("basura", 6);
     std::printf (failures ? "%d fallos\n" : "Todo correcto\n", failures); return failures != 0;
 }

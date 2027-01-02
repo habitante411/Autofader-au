@@ -61,7 +61,12 @@ public:
     double heardSeconds() const noexcept { return (double) (engine.capturedTo() - engine.capturedFrom() + 1) / 1000.0; }
     const cresta::Analysis& getAnalysis() const noexcept { return analysis; }
     const cresta::Envelope& getEnvelope() const noexcept { return envelope; }
+    void tick();                         // tareas periódicas: terminar el análisis, colocar la toma
     void update();                       // vuelve a buscar picos si ha cambiado algo
+    bool openFile (const juce::File&);   // análisis al instante desde el archivo de la toma
+    static bool canOpen (const juce::String& path);
+    bool isPlaced() const noexcept { return placed; }
+    juce::String problem;                // por qué no se ha podido abrir el archivo
     bool silentAnalysis = false;         // la última pasada no trajo sonido
 
     //--- Decisiones sobre los picos (top: punto más alto, los identifica)
@@ -82,7 +87,9 @@ public:
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
-    void timerCallback() override;
+    void timerCallback() override { tick(); }
+    void adopt (cresta::Envelope&&, bool isPlaced);
+    void place();                        // busca la toma en lo que está sonando
     void rebuild (bool autoThreshold);
     void changed();
     cresta::Edit& editFor (const cresta::Peak&);
@@ -96,6 +103,8 @@ private:
     juce::String packed;                 // envolvente comprimida, lista para guardar
     std::vector<cresta::Edit> edits;
     std::vector<std::vector<cresta::Edit>> history;
+    bool placed = true;
+    int ticks = 0;
     float usedThreshold = 0, usedRegion = 0;
     juce::CriticalSection dataLock;      // análisis y decisiones; nunca lo toma el hilo de audio
     std::atomic<bool> playing { false };

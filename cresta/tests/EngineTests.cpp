@@ -104,6 +104,22 @@ int main()
     { AnalysisSettings t { false, -8, 0 }; CHECK (analyse (env, t, {}).peaks.size() == 1, "umbral alto"); t.thresholdDb = -19.5f; const auto a = analyse (env, t, {}); CHECK (a.peaks.size() > 8, "umbral bajo"); for (auto& p : a.peaks) CHECK (p.recommendedDb >= 0, "recomendación negativa"); }
     { std::vector<std::uint8_t> z (5000, 0); Envelope s; s.pos = z; s.neg = z; s.combine(); CHECK (! analyse (s, as, {}).valid, "silencio"); CHECK (! analyse ({}, as, {}).valid, "vacío"); }
 
+    // Colocar un archivo en la línea de tiempo: desde cualquier punto, con otro volumen y sin confundirse.
+    {
+        // Notas de duración irregular, como una voz (una serie regular se repite y Cresta espera a oír más).
+        std::vector<float> x ((size_t) fs * 12, 0.0f); std::mt19937 rnd (3); for (int at = fs / 2, k = 0; at < fs * 11; ++k) { const int len = (int) (fs * (0.1 + 0.05 * (double) (rnd() % 9))); const double a = std::pow (10.0, (-26.0 + (double) (rnd() % 17)) / 20); for (int i = 0; i < len; ++i) { const double t = (double) i / fs; x[(size_t) (at + i)] = (float) (a * std::min ({ 1.0, t / 0.02, (double) (len - i) / fs / 0.05 }) * std::sin (6.2831853 * (170 + k * 9) * t)); } at += len + (int) (fs * 0.03 * (double) (rnd() % 8)); }
+        Rig s (fs); s.e.startCapture(); s.run (x, 0); Envelope file = s.e.finishCapture(); file.startMs = 0;
+        for (int from : { 0, 1200, 3003 }) for (float gain : { 1.0f, 0.5f, 1.6f })
+        {
+            auto y = x; for (auto& v : y) v *= gain; y.insert (y.begin(), 48 * 3000 + 17, 0.0f); Rig p (fs);
+            std::vector<float> part (y.begin() + 48 * (1500 + from), y.begin() + 48 * (1500 + from) + 48 * 7500); p.run (part, 48LL * (100000 + 1500 + from));
+            const auto live = p.e.recent (12000); const auto f = align (file, live);
+            CHECK (f.found && std::abs ((double) f.startMs - 103000) <= 3, "colocar desde %d: %d, %d", from, f.found, (int) f.startMs); CHECK (std::abs (f.gainDb - 20 * std::log10 (gain)) < 0.4f, "ganancia %.2f", f.gainDb);
+        }
+        Rig p (fs); p.run (take (fs, { -18, -30, -12, -25, -14, -33, -12, -29, -25, -13 }, 0.37), 0); CHECK (! align (file, p.e.recent (12000)).found, "coloca otra toma");
+        Rig q (fs); q.run (std::vector<float> (fs * 4, 0.0f), 0); CHECK (! align (file, q.e.recent (12000)).found, "coloca silencio");
+    }
+
     // Aleatorio: nunca se solapan, siempre en orden y ninguna nota se hunde bajo la referencia.
     std::mt19937 rng (7);
     for (int round = 0; round < 300; ++round)

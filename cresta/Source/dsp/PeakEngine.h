@@ -4,7 +4,7 @@
 // el nivel ni filtra. Antes de aplicar cada pico comprueba que lo que suena es
 // lo que se analizó; si no coincide, no lo toca.
 
-#include "PeakAnalysis.h"
+#include "Align.h"
 #include <array>
 #include <atomic>
 #include <memory>
@@ -16,6 +16,7 @@ struct Plan
     Envelope env;
     std::vector<Peak> peaks;
     float referenceDb = -18.0f;
+    bool placed = true;        // false: analizado desde un archivo, aún sin sitio en la línea de tiempo
 };
 
 struct EngineSettings
@@ -165,6 +166,19 @@ public:
         writing.store (false);
     }
 
+    // Lo último que ha sonado seguido (hasta maxMs), para reconocer la toma.
+    std::vector<Live> recent (int maxMs) const
+    {
+        const auto end = heardCount.load(); std::vector<Live> out;
+        for (auto i = end - 1; i >= 0 && i > end - heardSize + 64 && (int) out.size() < maxMs; --i)
+        {
+            const auto v = heard[(size_t) (i % heardSize)].load(); const Live l { v >> 8, (std::uint8_t) (v & 255) };
+            if (v < 0 || (! out.empty() && l.ms != out.back().ms - 1)) break;
+            out.push_back (l);
+        }
+        std::reverse (out.begin(), out.end()); return out;
+    }
+
     float getReductionDb() const noexcept { return reductionNow.load(); }
     std::int64_t getPlayMs() const noexcept { return playMs.load(); }
     int getMatched() const noexcept { return matched.load(); }
@@ -208,6 +222,7 @@ private:
         const auto up = quantise (cur.hi), down = quantise (-cur.lo);
         cur.q = std::max (up, down);
         frames[(size_t) (framesMade++ & ringMask)] = cur;
+        { const auto i = heardCount.load(); heard[(size_t) (i % heardSize)].store (cur.ms < 0 ? -1 : (cur.ms << 8) | cur.q); heardCount.store (i + 1); }
         if (capt && cur.ms >= 0 && cur.ms < captureLimitMs)
         {
             capPos[(size_t) cur.ms] = up; capNeg[(size_t) cur.ms] = down;
@@ -223,9 +238,9 @@ private:
     {
         if (f.ms >= 0) playMs.store (f.ms);
         float db = 0.0f;
-        if (active != nullptr && ! active->peaks.empty() && f.ms >= 0 && ! capturing.load())
+        if (active != nullptr && active->placed && ! active->peaks.empty() && f.ms >= 0 && ! capturing.load())
         {
-            if (f.pass != seenPass) { resetDecisions(); seenPass = f.pass; }
+            if (f.pass != seenPass) { resetDecisions(); seenPass = f.pass; matched.store (0); mismatched.store (0); } // cada reproducción se juzga sola
             db = -planGain (f);
         }
         gainDb = db;
@@ -297,13 +312,16 @@ private:
         return best < 3.0f;
     }
 
-    struct Live { std::int64_t ms; float db; };
+    struct Level { std::int64_t ms; float db; };
     struct Decision { int index = -1; std::uint32_t pass = 0; bool ok = false; int shift = 0; };
 
     int fs = 48000, channels = 1, latency = 0, size = 1, write = 0;
     std::vector<float> delay;
     std::vector<Frame> frames;
-    std::array<Live, 512> live {};
+    std::array<Level, 512> live {};
+    static constexpr int heardSize = 16384;
+    std::array<std::atomic<std::int64_t>, heardSize> heard {};
+    std::atomic<std::int64_t> heardCount { 0 };
     std::array<Decision, 16> decisions {};
     std::int64_t counter = 0, framesMade = 0, frameRead = 0, expected = 0;
     Frame cur; bool curOpen = false, havePosition = false; int frameLeft = 0;

@@ -28,6 +28,7 @@ public:
     void removeSelected();
     std::vector<std::int64_t> selection;
     std::function<void()> onSelection, onView;
+    bool dropHere = false;          // hay un archivo encima
     double viewStart = 0, viewLength = 8000;
     static constexpr float labels = 24, ruler = 22;
 
@@ -66,6 +67,7 @@ private:
     bool moved = false, erasing = false;
     float fullDb = -6;                                  // nivel que llena la altura
     juce::Range<float> drawn;
+    std::int64_t origin = 0; size_t length = 0;         // para seguir a la toma cuando se coloca
 };
 
 class Overview : public juce::Component
@@ -113,12 +115,16 @@ private:
 };
 }
 
-class CrestaEditor : public juce::AudioProcessorEditor, private juce::Timer, private juce::ChangeListener
+class CrestaEditor : public juce::AudioProcessorEditor, public juce::FileDragAndDropTarget, private juce::Timer, private juce::ChangeListener
 {
 public:
     static constexpr int designW = 1200, designH = 740;
     explicit CrestaEditor (CrestaProcessor&);
     ~CrestaEditor() override;
+    bool isInterestedInFileDrag (const juce::StringArray& f) override { return f.size() > 0 && CrestaProcessor::canOpen (f[0]); }
+    void fileDragEnter (const juce::StringArray&, int, int) override { dropping (true); }
+    void fileDragExit (const juce::StringArray&) override { dropping (false); }
+    void filesDropped (const juce::StringArray& f, int, int) override { dropping (false); open (juce::File (f[0])); }
     void resized() override;
     void paint (juce::Graphics& g) override { g.fillAll (look::theme().bg); }
 
@@ -131,6 +137,9 @@ private:
     void refresh();
     void refreshSelection();
     void sizeMenu();
+    void analyseMenu();
+    void dropping (bool);
+    void open (const juce::File&);
     juce::String status (bool& warn) const;
 
     CrestaProcessor& proc;
@@ -145,4 +154,5 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> powerAtt;
     juce::TooltipWindow tips { this, 600 };
     juce::String shownStatus;
+    std::unique_ptr<juce::FileChooser> chooser;
 };

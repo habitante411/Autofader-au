@@ -59,7 +59,7 @@ void CrestaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
 }
 
 //============================================================================== Análisis
-void CrestaProcessor::startAnalysis() { silentAnalysis = false; engine.startCapture(); sendChangeMessage(); }
+void CrestaProcessor::startAnalysis() { silentAnalysis = false; problem.clear(); engine.startCapture(); sendChangeMessage(); }
 void CrestaProcessor::cancelAnalysis() { engine.cancelCapture(); sendChangeMessage(); }
 
 static juce::String pack (const Envelope& e)
@@ -74,17 +74,90 @@ void CrestaProcessor::finishAnalysis()
     auto fresh = engine.finishCapture();
     const auto check = analyse (fresh, { true, 0, 0 }, {});
     if (! check.valid) { silentAnalysis = true; sendChangeMessage(); return; }
+    adopt (std::move (fresh), true);
+}
+
+void CrestaProcessor::adopt (Envelope&& fresh, bool isPlaced)
+{
     {
         const juce::ScopedLock l (dataLock);
+        if (placed != isPlaced) edits.clear();   // otro origen de tiempos
         // Se conservan las decisiones cuyo pico sigue igual en la toma nueva.
         const auto around = [] (const Envelope& e, std::int64_t ms) { int m = 0; for (auto t = ms - 20; t <= ms + 20; ++t) m = std::max (m, (int) e.at (t)); return m; };
         edits.erase (std::remove_if (edits.begin(), edits.end(), [&] (const Edit& d) { return std::abs (around (envelope, d.ms) - around (fresh, d.ms)) > 4; }), edits.end());
         history.clear();
         envelope = std::move (fresh);
         packed = pack (envelope);
+        placed = isPlaced;
     }
     rebuild (true);
     changed();
+}
+
+bool CrestaProcessor::canOpen (const juce::String& path)
+{
+    static const juce::StringArray types { ".wav", ".aif", ".aiff", ".aifc", ".caf", ".m4a", ".mp3", ".flac", ".w64", ".bwf" };
+    for (auto& t : types) if (path.endsWithIgnoreCase (t)) return true;
+    return false;
+}
+
+bool CrestaProcessor::openFile (const juce::File& file)
+{
+    if (isAnalysing()) engine.cancelCapture();
+    silentAnalysis = false; problem.clear();
+    const auto fail = [this] (const char* why) { problem = es (why); sendChangeMessage(); return false; };
+    juce::AudioFormatManager formats; formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader == nullptr || reader->sampleRate <= 0 || reader->numChannels < 1) return fail ("No puedo leer ese archivo");
+    const double rate = reader->sampleRate; const auto total = (std::int64_t) reader->lengthInSamples;
+    const auto ms = (std::int64_t) ((double) total / rate * 1000.0);
+    if (ms < 200) return fail ("El audio es demasiado corto");
+    if (ms > PeakEngine::captureLimitMs) return fail ("El audio pasa de 90 minutos");
+
+    Envelope e; e.pos.assign ((size_t) ms + 1, 0); e.neg.assign ((size_t) ms + 1, 0);
+    const int chs = juce::jmin (2, (int) reader->numChannels), block = 65536; juce::AudioBuffer<float> b (chs, block);
+    std::int64_t slot = 0; float hi = 0, lo = 0;
+    const auto store = [&] { if (slot < (std::int64_t) e.pos.size()) { e.pos[(size_t) slot] = quantise (hi); e.neg[(size_t) slot] = quantise (-lo); } hi = lo = 0; };
+    auto slotEnd = (std::int64_t) std::ceil (rate / 1000.0);
+    for (std::int64_t at = 0; at < total; at += block)
+    {
+        const int n = (int) std::min<std::int64_t> (block, total - at);
+        if (! reader->read (&b, 0, n, at, true, chs > 1)) return fail ("No puedo leer ese archivo");
+        for (int i = 0; i < n; ++i)
+        {
+            if (at + i >= slotEnd) { store(); ++slot; slotEnd = (std::int64_t) std::ceil ((double) (slot + 1) * rate / 1000.0); }
+            for (int c = 0; c < chs; ++c) { const float v = b.getReadPointer (c)[i]; hi = juce::jmax (hi, v); lo = juce::jmin (lo, v); }
+        }
+    }
+    store(); e.combine();
+    if (! analyse (e, { true, 0, 0 }, {}).valid) return fail ("En ese archivo no hay sonido");
+    { const juce::ScopedLock l (dataLock); edits.clear(); }
+    adopt (std::move (e), false);
+    return true;
+}
+
+void CrestaProcessor::place()
+{
+    // Sin sitio todavía, o la región se ha movido en Logic. Nunca durante un bounce.
+    if (envelope.empty() || isAnalysing() || isNonRealtime() || ! playing.load() || (placed && ! audioChanged())) return;
+    const auto live = engine.recent (12000); const auto found = align (envelope, live);
+    if (! found.found) return;
+    const auto shift = found.startMs - envelope.startMs; int louder = (int) std::lround (found.gainDb / stepDb); if (std::abs (louder) < 3) louder = 0;
+    if (placed && shift == 0 && louder == 0) return;
+    {
+        const juce::ScopedLock l (dataLock);
+        envelope.startMs = found.startMs;
+        if (louder != 0)   // la pista suena más alta o más baja que el archivo (ganancia de región)
+        {
+            for (auto* q : { &envelope.pos, &envelope.neg }) for (auto& v : *q) if (v > 0) v = (std::uint8_t) juce::jlimit (0, 255, (int) v + louder);
+            envelope.combine(); packed = pack (envelope);
+        }
+        const auto move = [shift] (std::vector<Edit>& list) { for (auto& d : list) { d.ms += shift; if (d.end > d.start) { d.start += shift; d.end += shift; } } };
+        move (edits); for (auto& h : history) move (h);
+        placed = true;
+    }
+    if (louder != 0) { auto* p = state.getParameter (ids::threshold); p->setValueNotifyingHost (p->convertTo0to1 (threshold->load() + (float) louder * stepDb)); }
+    rebuild (false); changed();
 }
 
 void CrestaProcessor::rebuild (bool autoThreshold)
@@ -98,7 +171,7 @@ void CrestaProcessor::rebuild (bool autoThreshold)
     }
     usedThreshold = threshold->load(); usedRegion = s.regionMs;
     auto plan = std::make_unique<Plan>();
-    plan->env.startMs = envelope.startMs; plan->env.q = envelope.q; plan->peaks = a.peaks; plan->referenceDb = a.referenceDb;
+    plan->env.startMs = envelope.startMs; plan->env.q = envelope.q; plan->peaks = a.peaks; plan->referenceDb = a.referenceDb; plan->placed = placed;
     { const juce::ScopedLock l (dataLock); analysis = std::move (a); }
     engine.publish (std::move (plan));
     sendChangeMessage();
@@ -109,10 +182,11 @@ void CrestaProcessor::update()
     if (! envelope.empty() && (usedThreshold != threshold->load() || usedRegion != region->load())) rebuild (false);
 }
 
-void CrestaProcessor::timerCallback()
+void CrestaProcessor::tick()
 {
     engine.collect();
     update();
+    if (++ticks % 8 == 0) place();
     // La toma ha terminado: el transporte se ha parado (Logic puede dejar de llamar al plugin).
     const bool idle = juce::Time::getMillisecondCounter() - lastBlock.load() > 700;
     if (isAnalysing() && hasHeard() && (! playing.load() || idle)) finishAnalysis();
@@ -197,7 +271,7 @@ void CrestaProcessor::getStateInformation (juce::MemoryBlock& dest)
     if (! envelope.empty())
     {
         auto* a = xml->createNewChildElement ("Analisis");
-        a->setAttribute ("inicio", juce::String (envelope.startMs)); a->setAttribute ("largo", (int) envelope.q.size()); a->setAttribute ("onda", packed);
+        a->setAttribute ("inicio", juce::String (envelope.startMs)); a->setAttribute ("largo", (int) envelope.q.size()); a->setAttribute ("onda", packed); a->setAttribute ("colocado", placed);
         for (auto& d : edits)
         {
             auto* e = a->createNewChildElement ("Pico");
@@ -211,10 +285,10 @@ void CrestaProcessor::getStateInformation (juce::MemoryBlock& dest)
 void CrestaProcessor::setStateInformation (const void* data, int size)
 {
     const auto xml = getXmlFromBinary (data, size); if (xml == nullptr || ! xml->hasTagName (state.state.getType())) return;
-    Envelope env; std::vector<Edit> list; juce::String text;
+    Envelope env; std::vector<Edit> list; juce::String text; bool inPlace = true;
     if (auto* a = xml->getChildByName ("Analisis"))
     {
-        const int n = a->getIntAttribute ("largo"); text = a->getStringAttribute ("onda"); juce::MemoryOutputStream raw;
+        const int n = a->getIntAttribute ("largo"); text = a->getStringAttribute ("onda"); inPlace = a->getBoolAttribute ("colocado", true); juce::MemoryOutputStream raw;
         if (n > 0 && n <= PeakEngine::captureLimitMs && juce::Base64::convertFromBase64 (raw, text))
         {
             juce::MemoryInputStream in (raw.getData(), raw.getDataSize(), false); juce::GZIPDecompressorInputStream z (in);
@@ -230,7 +304,7 @@ void CrestaProcessor::setStateInformation (const void* data, int size)
     }
     editorWidth = xml->getIntAttribute ("ventana"); xml->removeAttribute ("ventana");
     state.replaceState (juce::ValueTree::fromXml (*xml));
-    { const juce::ScopedLock l (dataLock); envelope = std::move (env); edits = std::move (list); history.clear(); packed = text; }
+    { const juce::ScopedLock l (dataLock); envelope = std::move (env); edits = std::move (list); history.clear(); packed = text; placed = inPlace; }
     rebuild (false);   // listo antes del primer bloque: también en un bounce recién abierto
 }
 

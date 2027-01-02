@@ -44,7 +44,7 @@ struct Envelope
 struct Edit
 {
     std::int64_t ms = 0;                 // punto más alto del pico
-    std::int64_t start = -1, end = -1;   // bordes puestos a mano (< 0: automáticos)
+    std::int64_t start = -1, end = -1;   // bordes puestos a mano (iguales: automáticos)
     float reductionDb = -1.0f;           // reducción elegida (< 0: la recomendada)
     bool active = true;
     bool added = false;                  // creado con la marquesina
@@ -257,7 +257,7 @@ inline Analysis analyse (const Envelope& env, const AnalysisSettings& s, const s
             if (k.manualEdges || ed.ms < k.start || ed.ms > k.end) continue;
             if (ed.removed) { gone[i] = true; break; }
             k.userDb = ed.reductionDb; k.active = ed.active;
-            if (ed.start >= 0 && ed.end > ed.start) resize (k, ed.start, ed.end);
+            if (ed.end > ed.start) resize (k, ed.start, ed.end);
             break;
         }
     }

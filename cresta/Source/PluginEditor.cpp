@@ -28,7 +28,10 @@ WaveView::WaveView (CrestaProcessor& p) : proc (p)
 
 void WaveView::refresh()
 {
-    const auto& a = proc.getAnalysis();
+    const auto& a = proc.getAnalysis(); const auto& env = proc.getEnvelope();
+    if (env.q.size() != length) { length = env.q.size(); viewStart = (double) env.startMs; }
+    else if (env.startMs != origin) { viewStart += (double) (env.startMs - origin); for (auto& t : selection) t += env.startMs - origin; } // misma toma, otro sitio
+    origin = env.startMs;
     selection.erase (std::remove_if (selection.begin(), selection.end(), [&] (std::int64_t t) { return byTop (t) == nullptr; }), selection.end());
     fullDb = a.valid ? a.maxDb + 1.5f : -6.0f;
     repaint(); if (onSelection) onSelection();
@@ -159,12 +162,17 @@ void WaveView::paint (juce::Graphics& g)
 {
     const auto r = getLocalBounds().toFloat(); look::drawWell (g, r, 10); { juce::Path clip; clip.addRoundedRectangle (r.reduced (1), 9); g.reduceClipRegion (clip); }
     const auto& a = proc.getAnalysis(); const auto& env = proc.getEnvelope(); const auto& t = look::theme(); const float w = r.getWidth(), h = r.getHeight(), top = labels, bottom = h - ruler, mid = middle(), hf = half();
+    if (dropHere)
+    {
+        g.setColour (red.withAlpha (0.12f)); g.fillRect (r); g.setColour (red); g.drawRoundedRectangle (r.reduced (6), 7, 2); g.setColour (t.text); g.setFont (look::font (19, true));
+        g.drawText (es ("Suelta aquí la toma"), r, juce::Justification::centred); return;
+    }
     if (! a.valid)
     {
         const bool busy = proc.isAnalysing(); g.setColour (t.text); g.setFont (look::font (19, true));
-        g.drawText (busy ? (proc.hasHeard() ? es ("Escuchando la toma…") : es ("Dale a reproducir en Logic")) : es ("Pulsa «Analizar toma» y reproduce la pista"), r.withTrimmedBottom (40), juce::Justification::centred);
+        g.drawText (busy ? (proc.hasHeard() ? es ("Escuchando la toma…") : es ("Dale a reproducir en Logic")) : es ("Arrastra aquí el audio de la toma"), r.withTrimmedBottom (40), juce::Justification::centred);
         g.setColour (t.muted); g.setFont (look::font (13));
-        g.drawText (busy ? es ("Deja que suene entera, desde el principio. Cuando pares, aparecerán los picos.") : es ("Cresta la escucha una vez y te marca los picos, con lo que recomienda bajar cada uno."), r.withTrimmedTop (30), juce::Justification::centred);
+        g.drawText (busy ? es ("Deja que suene entera, desde el principio. Cuando pares, aparecerán los picos.") : es ("En Logic, elige la región y pulsa ⇧⌘R: se abre en el Finder y de ahí la arrastras. Los picos salen al momento."), r.withTrimmedTop (30), juce::Justification::centred);
         return;
     }
     // Segundos
@@ -255,12 +263,12 @@ CrestaEditor::CrestaEditor (CrestaProcessor& p)
     content.addChildComponent (head);
     look::dress (undo, "undo", true); look::dress (power, "power", true, "power"); power.setClickingTogglesState (true); power.setTooltip ("Encender o apagar Cresta"); powerAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.getState(), ids::bypass, power);
     look::dress (size, "size"); look::dress (previous, "left"); look::dress (next, "right"); look::dress (removeButton, "trash"); look::dress (recommended, "reset");
-    look::dress (analyse, "", false, "go"); analyse.getProperties().set ("tint", (juce::int64) ui::red.getARGB()); analyse.setColour (juce::TextButton::textColourOnId, juce::Colours::white); analyse.setTooltip (es ("Púlsalo y reproduce la toma entera una vez. Al parar, aparecen los picos."));
+    look::dress (analyse, "", false, "go"); analyse.getProperties().set ("tint", (juce::int64) ui::red.getARGB()); analyse.setColour (juce::TextButton::textColourOnId, juce::Colours::white); analyse.setTooltip (es ("Elige el archivo de la toma o deja que Cresta la escuche. También puedes arrastrar el audio a la ventana."));
     undo.setTooltip (es ("Deshacer el último cambio en los picos")); active.setTooltip (es ("Activa o desactiva el pico. También con doble clic sobre él.")); removeButton.setTooltip (es ("Quita la región de la lista. También con la tecla Suprimir."));
     tools.onEdit = [this] (int i) { wave.setTool (i == 0 ? ui::WaveView::pointer : ui::WaveView::marquee); };
     listen.attach (proc.getState(), ids::listen); listen.accent = tools.accent = ui::red;
 
-    analyse.onClick = [this] { if (! proc.isAnalysing()) proc.startAnalysis(); else if (proc.hasHeard()) proc.finishAnalysis(); else proc.cancelAnalysis(); };
+    analyse.onClick = [this] { if (! proc.isAnalysing()) analyseMenu(); else if (proc.hasHeard()) proc.finishAnalysis(); else proc.cancelAnalysis(); };
     undo.onClick = [this] { proc.undo(); }; size.onClick = [this] { sizeMenu(); };
     previous.onClick = [this] { wave.step (-1); }; next.onClick = [this] { wave.step (1); };
     active.onClick = [this] { bool any = false; for (auto& k : proc.getAnalysis().peaks) any = any || (wave.isSelected (k.top) && k.active); proc.checkpoint(); proc.setActive (wave.selection, ! any); refresh(); };
@@ -282,6 +290,18 @@ void CrestaEditor::resized()
 {
     content.setTransform (juce::AffineTransform::scale ((float) getWidth() / designW)); proc.editorWidth = getWidth(); size.setButtonText (juce::String (juce::roundToInt (100.0 * getWidth() / designW)) + " %");
 }
+void CrestaEditor::dropping (bool on) { wave.dropHere = on; wave.repaint(); }
+void CrestaEditor::open (const juce::File& f) { juce::MouseCursor::showWaitCursor(); proc.openFile (f); juce::MouseCursor::hideWaitCursor(); refresh(); wave.setVisible ((double) proc.getEnvelope().startMs, 8000); }
+void CrestaEditor::analyseMenu()
+{
+    juce::PopupMenu m; m.setLookAndFeel (&lnf); m.addItem (1, es ("Elegir el archivo de la toma…")); m.addItem (2, es ("Escucharla mientras la reproduzco"));
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (analyse), [safe = juce::Component::SafePointer<CrestaEditor> (this)] (int i)
+    {
+        if (safe == nullptr || i == 0) return; if (i == 2) { safe->proc.startAnalysis(); return; }
+        safe->chooser = std::make_unique<juce::FileChooser> (es ("Elige el audio de la toma"), juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.aifc;*.caf;*.m4a;*.mp3;*.flac;*.w64;*.bwf");
+        safe->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe] (const juce::FileChooser& c) { if (safe != nullptr && c.getResult().existsAsFile()) safe->open (c.getResult()); });
+    });
+}
 void CrestaEditor::sizeMenu()
 {
     juce::PopupMenu m; m.setLookAndFeel (&lnf); const int top = winsize::fits (designW, designH, this), now = juce::roundToInt (100.0 * getWidth() / designW);
@@ -302,8 +322,10 @@ juce::String CrestaEditor::status (bool& warn) const
     warn = false; const auto& a = proc.getAnalysis();
     if (proc.isAnalysing()) return proc.hasHeard() ? "Escuchando: " + seconds (proc.heardSeconds() * 1000, 1) : juce::String ("Dale a reproducir en Logic");
     if (proc.silentAnalysis) { warn = true; return es ("No ha llegado sonido. Prueba otra vez."); }
+    if (proc.problem.isNotEmpty()) { warn = true; return proc.problem; }
     if (! a.valid) return {};
-    if (proc.audioChanged()) { warn = true; return es ("La toma ha cambiado: vuelve a analizarla"); }
+    if (! proc.isPlaced()) { warn = true; return es ("Reproduce unos segundos para colocarlo en la pista"); }
+    if (proc.audioChanged()) { warn = true; return es ("No coincide con la pista: analiza otra vez"); }
     int on = 0; float out = cresta::floorDb; for (auto& k : a.peaks) on += k.active;
     const float amount = proc.value (ids::amount) * 0.01f; const auto& e = proc.getEnvelope(); std::int64_t at = e.startMs; // máximo que queda: lo de fuera de los picos y los propios picos
     const auto scan = [&] (std::int64_t to, float red) { for (; at < to; ++at) out = juce::jmax (out, cresta::toDb (e.at (at)) - red); };
